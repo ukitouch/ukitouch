@@ -1,23 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 type BackFn = () => boolean;
 
-let handler: BackFn | null = null;
+/** LIFO stack */
+const stack: BackFn[] = [];
 let fallback: BackFn | null = null;
-
-/**
- * Set (or clear with `null`) the current back handler.
- *
- * Return `true` when the handler consumed the press.
- * Returning `false` (or no handler) falls back to the shell
- * default: leave the current page, or quit on Home.
- */
-export function setBackHandler(fn: BackFn | null): () => void {
-  handler = fn;
-  return () => {
-    if (handler === fn) handler = null;
-  };
-}
 
 export function setBackFallback(fn: BackFn | null): void {
   fallback = fn;
@@ -29,18 +16,29 @@ export function setBackFallback(fn: BackFn | null): void {
  * @returns `true` when the press was consumed.
  */
 export function invokeBack(): boolean {
-  if (handler?.()) return true;
-  if (fallback?.()) return true;
-  return false;
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (stack[i]()) return true;
+  }
+  return fallback?.() ?? false;
 }
 
 /**
- * Set (or clear with `null`) the current back handler.
- *
- * Return `true` when the handler consumed the press.
- * Returning `false` (or no handler) falls back to the shell
- * default: leave the current page, or quit on Home.
+ * Register a handler for the hardware back button.
+ * Handlers run from the deepest mounted component up.
+ * 
+ * @param fn - return `true` when the press was consumed,
+ * `false` to pass it on, ending at the shell default:
+ * leave the current page, or quit on Home.
  */
-export function useBack(fn: BackFn | null): void {
-  useEffect(() => setBackHandler(fn), [fn]);
+export function useBack(fn: BackFn): void {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    const wrapper = () => ref.current();
+    stack.push(wrapper);
+    return () => {
+      const i = stack.lastIndexOf(wrapper);
+      if (i >= 0) stack.splice(i, 1);
+    };
+  }, []);
 }
