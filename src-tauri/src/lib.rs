@@ -18,8 +18,8 @@ use host::get_host_info;
 use net::pipe::{pipe_bind, pipe_unbind, PipeState};
 use net::state::NetState;
 use net::usb::{
-    usb_close_channel, usb_list_devices, usb_listen_start, usb_listen_stop, usb_open_channel,
-    usb_send,
+    usb_close_channel, usb_list_devices, usb_listen_start, usb_listen_state, usb_listen_stop,
+    usb_open_channel, usb_send,
 };
 use net::webrtc::bridge::{
     net_configure, sig_connect, sig_disconnect, sig_query, sig_send, webrtc_bind, webrtc_cancel,
@@ -131,6 +131,7 @@ pub fn run() {
             usb_send,
             usb_close_channel,
             usb_listen_start,
+            usb_listen_state,
             usb_listen_stop,
             set_fullscreen,
             set_system_theme,

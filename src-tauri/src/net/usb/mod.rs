@@ -165,6 +165,14 @@ pub async fn usb_close_channel(
     Ok(())
 }
 
+/// Whether the usb listener is currently running.
+#[tauri::command]
+pub fn usb_listen_state(state: State<'_, Arc<NetState>>) -> Result<bool, String> {
+    let ns: Arc<NetState> = state.inner().clone();
+    let usb = ns.usb.lock().map_err(|e| e.to_string())?;
+    Ok(usb.listener_handle.is_some())
+}
+
 #[tauri::command]
 pub async fn usb_listen_start(
     app: AppHandle,

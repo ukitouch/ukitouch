@@ -3,7 +3,8 @@ import { disableTempId, enableTempId, tempIdStore } from "../core/transport/webr
 import { Button } from "../components/Button";
 import { PageHeader } from "../components/PageHeader";
 import { SettingRow } from "../components/SettingRow";
-import { disableUsbListener, enableUsbListener, usbListenerStore } from "../core/transport/usb";
+import { Select } from "../components/Select";
+import { toggleUsbListener, usbListenerStore, type UsbListenerMode } from "../core/transport/usb";
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -129,14 +130,19 @@ function UsbListenerSection() {
     usbListenerStore.subscribe,
     () => usbListenerStore.get().enabled
   );
+  const always = useSyncExternalStore(
+    usbListenerStore.subscribe,
+    () => usbListenerStore.get().always
+  );
   const [toggling, setToggling] = useState(false);
 
-  async function toggle() {
+  const mode: UsbListenerMode = always ? "always" : enabled ? "enable" : "disable";
+
+  async function toggle(next: UsbListenerMode) {
     if (toggling) return;
     setToggling(true);
     try {
-      if (enabled) await disableUsbListener();
-      else await enableUsbListener();
+      await toggleUsbListener(next);
     } catch (e) {
       console.error("[usb] listener toggle failed", e);
     } finally {
@@ -148,19 +154,25 @@ function UsbListenerSection() {
     <SettingRow
       label="USB Listener"
       action={
-        <Button
-          disabled={toggling}
-          onClick={() => void toggle()}
-        >
-          {enabled ? "Disable" : "Enable"}
-        </Button>
+        <Select
+          value={mode}
+          options={[
+            { value: "disable", label: "Disable" },
+            { value: "enable", label: "Enable" },
+            { value: "always", label: "Always" },
+          ]}
+          onChange={(m) => void toggle(m)}
+          ariaLabel="USB Listener"
+        />
       }
       hint="USB debugging must be enabled on phone"
     >
       <div className="rounded-md px-3 py-2 bg-box">
         <span className="text-sm text-2">
           {enabled
-            ? "Will accept USB connections"
+            ? always
+              ? "Will accept USB connections, auto-starts on launch"
+              : "Will accept USB connections"
             : "USB connection request will be rejected"}
         </span>
       </div>

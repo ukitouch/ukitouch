@@ -201,9 +201,37 @@ export function onUsbChannel(
 //#endregion
 //#region Listener
 
-export const usbListenerStore = createStore<{ enabled: boolean }>({
+/** localStorage key holding the "always on" USB listener mode. */
+const USB_LISTENER_ALWAYS_KEY = "ukitouch.usbListenerAlways";
+
+export const usbListenerStore = createStore<{
+  enabled: boolean;
+  always: boolean;
+}>({
   enabled: false,
+  always: (() => {
+    try {
+      return localStorage.getItem(USB_LISTENER_ALWAYS_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })(),
 });
+
+let usbListenerSynced: Promise<void> | null = null;
+
+/**
+ * Sync the store with the backend listener state.
+ */
+function syncUsbListener(): Promise<void> {
+  if (usbListenerSynced) return usbListenerSynced;
+  usbListenerSynced = invoke<boolean>("usb_listen_state")
+    .then((enabled) => usbListenerStore.set({ enabled }))
+    .catch((e) => console.warn("[usb] sync listener state failed", e));
+  return usbListenerSynced;
+}
+
+export type UsbListenerMode = "disable" | "enable" | "always";
 
 /** Start the device-side gateway listener (phone accepts USB connections). */
 export async function enableUsbListener(): Promise<void> {
@@ -215,6 +243,30 @@ export async function enableUsbListener(): Promise<void> {
 export async function disableUsbListener(): Promise<void> {
   await invoke("usb_listen_stop");
   usbListenerStore.set({ enabled: false });
+}
+
+export async function toggleUsbListener(mode: UsbListenerMode): Promise<void> {
+  const { enabled, always } = usbListenerStore.get();
+  const nextAlways = mode === "always";
+  if (mode !== "disable" && !enabled) await enableUsbListener();
+  else if (mode === "disable" && enabled) await disableUsbListener();
+  if (always !== nextAlways) {
+    try {
+      localStorage.setItem(USB_LISTENER_ALWAYS_KEY, nextAlways ? "1" : "0");
+    } catch { }
+  };
+  usbListenerStore.set({ always: nextAlways });
+}
+
+/** Start the listener on launch if it was set to "always". */
+export async function autoStartUsbListener(): Promise<void> {
+  await syncUsbListener();
+  if (usbListenerStore.get().enabled || !usbListenerStore.get().always) return;
+  try {
+    await enableUsbListener();
+  } catch (e) {
+    console.warn("[usb] auto start listener failed", e);
+  }
 }
 
 //#endregion
