@@ -116,7 +116,7 @@ export function Modal({
             </button>
           </div>
         )}
-        <div className="flex-1 overflow-hidden">{children}</div>
+        <div className="flex-1 overflow-hidden p-4">{children}</div>
       </div>
     </div>
   );

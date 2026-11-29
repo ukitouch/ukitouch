@@ -363,7 +363,7 @@ function Devices() {
         )}
       </div>
 
-      <aside className="device-detail">
+      <aside className="device-detail bg-window divider">
         {selected ? (
           <DeviceDetail
             key={selected.uuid}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ListboxPanel, useListbox, type ListboxEntry } from "./Listbox";
+import { Button } from "./Button";
 
 export interface SelectOption<T extends string> {
   value: T;
@@ -53,19 +54,17 @@ export function Select<T extends string>({
 
   return (
     <div ref={rootRef} className={`relative inline-block ${className}`}>
-      <button
-        type="button"
+      <Button
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
         onClick={() => setOpen((o) => !o)}
         onKeyDown={handleKeyDown}
-        className={`flex min-w-40 items-center justify-between gap-1 whitespace-nowrap p-2 rounded-md text-sm select-none button-primary text-2`}
       >
         <span>{current?.label ?? ""}</span>
         <span
           aria-hidden
-          className={`inline-flex transition-transform ${open ? "rotate-180" : ""}`}
+          className={`transition-transform ${open ? "rotate-180" : ""}`}
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -81,7 +80,7 @@ export function Select<T extends string>({
             <path d="m6 9 6 6 6-6" />
           </svg>
         </span>
-      </button>
+      </Button>
       <ListboxPanel
         open={open}
         entries={entries}

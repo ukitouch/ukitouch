@@ -34,38 +34,20 @@
 }
 
 .device-split {
-  container-type: inline-size;
-  position: relative;
+  @apply [container-type:inline-size] relative;
 }
 
 .device-detail {
-  display: none;
+  @apply hidden;
 }
 
 .device-split[data-selected] .device-detail {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  padding: 1rem;
-  background-color: theme(colors.gray.900);
+  @apply absolute inset-0 z-10 flex flex-col overflow-y-auto p-4;
 }
 
 @container (min-width: 48rem) {
   .device-detail,
   .device-split[data-selected] .device-detail {
-    position: static;
-    inset: auto;
-    z-index: auto;
-    display: flex;
-    flex-direction: column;
-    width: 20rem;
-    flex-shrink: 0;
-    overflow-y: auto;
-    padding: 1rem;
-    background-color: transparent;
-    border-left: 1px solid theme(colors.gray.700);
+    @apply static flex flex-col w-80 overflow-y-auto p-4 bg-transparent border-l;
   }
 }
