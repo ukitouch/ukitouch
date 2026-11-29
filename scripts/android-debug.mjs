@@ -14,7 +14,23 @@ const APK = 'src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-uni
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' });
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8' }).trim();
 
-const abi = adb('shell', 'getprop', 'ro.product.cpu.abi');
+const buildOnly = process.argv.includes('--build-only');
+let abi = '';
+try {
+  abi = adb('shell', 'getprop', 'ro.product.cpu.abi');
+} catch {
+}
+
+if (!abi) {
+  if (buildOnly) {
+    console.warn('no device connected, building for aarch64');
+    abi = 'arm64-v8a';
+  } else {
+    console.error('no Android device connected, connect a device with USB debugging enabled.');
+    process.exit(1);
+  }
+}
+
 const target = ABI_TO_TARGET[abi];
 if (!target) {
   console.error(`unsupported device ABI: ${abi || '(none)'}`);
@@ -30,6 +46,11 @@ run(tauri, ['tauri', 'android', 'build', '--debug', '--apk', '-t', target]);
 if (!existsSync(apk)) {
   console.error(`apk not found: ${apk}`);
   process.exit(1);
+}
+
+if (buildOnly) {
+  console.log(`built: ${apk}`);
+  process.exit(0);
 }
 
 run('adb', ['shell', 'am', 'force-stop', 'com.syome.ukitouch']);

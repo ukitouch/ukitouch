@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "android:debug": "node scripts/android-debug.mjs",
+    "android:build": "node scripts/android-debug.mjs --build-only",
     "api": "rollup -c rollup.config.js"
   },
   "dependencies": {
