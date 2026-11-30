@@ -78,7 +78,10 @@ export function initPing(ctx: NetContext): void {
 
 /** Shared WebRTC dial: no digit-stripping, `label` is what the status/log shows. */
 async function dialWebRtc(target: string, label: string): Promise<void> {
-  if (!ctxRef || !target) return;
+  if (!ctxRef || !target) {
+    if (!target) log("invalid target");
+    return;
+  }
   if (channel) channel.close();
   cancelled = false;
   pingStore.set({ connection: { status: "connecting", peerId: label } });
