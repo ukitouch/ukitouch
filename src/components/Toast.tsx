@@ -8,6 +8,7 @@ interface Toast {
   id: number;
   message: string;
   kind: ToastKind;
+  count: number;
 }
 
 export interface ToastApi {
@@ -39,6 +40,13 @@ function ToastItem({ toast, onDone }: { toast: Toast; onDone(id: number): void }
   }, [start, stop]);
 
   useEffect(() => {
+    if (toast.count > 1) {
+      setLeaving(false);
+      start();
+    }
+  }, [toast.count, start]);
+
+  useEffect(() => {
     if (!leaving) return;
     const t = window.setTimeout(() => onDone(toast.id), FADE_MS);
     return () => window.clearTimeout(t);
@@ -54,6 +62,11 @@ function ToastItem({ toast, onDone }: { toast: Toast; onDone(id: number): void }
         } ${leaving ? "opacity-0" : "opacity-100"}`}
     >
       {toast.message}
+      {toast.count > 1 && (
+        <span className={`absolute -top-2 -right-2 min-w-5 h-5 px-1 rounded-full flex items-center justify-center ${toast.kind === "error" ? "bg-danger" : "bg-window"}`}>
+          {toast.count}
+        </span>
+      )}
     </div>
   );
 }
@@ -62,8 +75,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const show = useCallback((message: string, kind: ToastKind = "info") => {
-    const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, message, kind }]);
+    setToasts((t) => {
+      const last = t[t.length - 1];
+      if (last && last.message === message && last.kind === kind) {
+        return [...t.slice(0, -1), { ...last, count: last.count + 1 }];
+      }
+      return [...t, { id: Date.now() + Math.random(), message, kind, count: 1 }];
+    });
   }, []);
 
   const remove = useCallback((id: number) => {
