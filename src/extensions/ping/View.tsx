@@ -65,127 +65,113 @@ export default function PingView() {
     }
   }
 
-  function Webrtc() {
-    return (
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <PeerDeviceSearch
-            devices={state.devices}
-            selectedUuid={selectedUuid}
-            text={query}
-            onTextChange={(text) => {
-              setQuery(text);
-              setSelectedUuid(null);
-            }}
-            onSelect={(uuid, label) => {
-              setSelectedUuid(uuid);
-              setQuery(label);
-            }}
-            onCreate={(id) => {
-              setSelectedUuid(null);
-              setQuery(id);
-              onWebrtcConnect();
-            }}
-          />
-          <div className="flex gap-2">
-            <Button
-              onClick={onWebrtcConnect}
-              disabled={status === "idle" && !canConnect}
-            >
-              {status === "connecting"
-                ? "Cancel"
-                : status === "connected"
-                  ? "Disconnect"
-                  : "Connect"}
-            </Button>
-            <Button
-              onClick={sendPing}
-              disabled={status !== "connected"}
-            >
-              Ping
-            </Button>
-          </div>
+  const webrtc = (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <PeerDeviceSearch
+          devices={state.devices}
+          selectedUuid={selectedUuid}
+          text={query}
+          onTextChange={(text) => {
+            setQuery(text);
+            setSelectedUuid(null);
+          }}
+          onSelect={(uuid, label) => {
+            setSelectedUuid(uuid);
+            setQuery(label);
+          }}
+          onCreate={(id) => {
+            setSelectedUuid(null);
+            setQuery(id);
+            onWebrtcConnect();
+          }}
+        />
+        <div className="flex gap-2">
+          <Button
+            onClick={onWebrtcConnect}
+            disabled={status === "idle" && !canConnect}
+          >
+            {status === "connecting"
+              ? "Cancel"
+              : status === "connected"
+                ? "Disconnect"
+                : "Connect"}
+          </Button>
+          <Button
+            onClick={sendPing}
+            disabled={status !== "connected"}
+          >
+            Ping
+          </Button>
         </div>
       </div>
-    )
-  }
+    </div>
+  );
 
-  function Usb() {
-    function Desktop() {
-      return (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {usbDevices.length > 0 && (
-              <UsbDeviceSelect
-                devices={usbDevices}
-                value={usbDevice?.serial}
-                onChange={setUsbDevice}
-              />
-            )}
-            {usbDevices.length === 0 && (
-              <p className="flex-1 text-xs text-3">
-                No USB devices (plug in with USB debugging on, then refresh)
-              </p>
-            )}
-            <Button
-              onClick={() => void refreshUsbDevices()}
-            >
-              Refresh
-            </Button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              onClick={onUsbConnectClick}
-              disabled={usbDevices.length === 0}
-            >
-              {status === "connecting"
-                ? "Cancel"
-                : status === "connected"
-                  ? "Disconnect"
-                  : "Connect"}
-            </Button>
-            <Button
-              onClick={sendPing}
-              disabled={status !== "connected"}
-            >
-              Ping
-            </Button>
-          </div>
-        </div>
-      )
-    }
+  const desktop = (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {usbDevices.length > 0 && (
+          <UsbDeviceSelect
+            devices={usbDevices}
+            value={usbDevice?.serial}
+            onChange={setUsbDevice}
+          />
+        )}
+        {usbDevices.length === 0 && (
+          <p className="flex-1 text-xs text-3">
+            No USB devices (plug in with USB debugging on, then refresh)
+          </p>
+        )}
+        <Button
+          onClick={() => void refreshUsbDevices()}
+        >
+          Refresh
+        </Button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          onClick={onUsbConnectClick}
+          disabled={usbDevices.length === 0}
+        >
+          {status === "connecting"
+            ? "Cancel"
+            : status === "connected"
+              ? "Disconnect"
+              : "Connect"}
+        </Button>
+        <Button
+          onClick={sendPing}
+          disabled={status !== "connected"}
+        >
+          Ping
+        </Button>
+      </div>
+    </div>
+  );
 
-    function Android() {
-      return (
-        <>
-          <span className="text-sm text-2">Plug the USB cable into the desktop and make sure its USB listener is enabled.</span>
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={onUsbConnectClick}>
-              {status === "connecting"
-                ? "Cancel"
-                : status === "connected"
-                  ? "Disconnect"
-                  : "Connect"}
-            </Button>
-            <Button
-              onClick={sendPing}
-              disabled={status !== "connected"}
-            >
-              Ping
-            </Button>
-          </div>
-        </>
-      )
-    }
+  const android = (
+    <>
+      <span className="text-sm text-2">Plug the USB cable into the desktop and make sure its USB listener is enabled.</span>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={onUsbConnectClick}>
+          {status === "connecting"
+            ? "Cancel"
+            : status === "connected"
+              ? "Disconnect"
+              : "Connect"}
+        </Button>
+        <Button
+          onClick={sendPing}
+          disabled={status !== "connected"}
+        >
+          Ping
+        </Button>
+      </div>
+    </>
+  );
 
-    return (
-      isDesktop ? (
-        <Desktop />
-      ) : (
-        <Android />
-      )
-    )
-  }
+  const usb = isDesktop ? desktop : android;
 
   return (
     <div className="p-6 max-w-lg flex flex-col gap-4">
@@ -207,9 +193,9 @@ export default function PingView() {
       </div>
 
       {mode === "webrtc" ? (
-        <Webrtc />
+        webrtc
       ) : mode === "usb" ? (
-        <Usb />
+        usb
       ) : (
         <p className="text-xs text-3">
           BLE transport is not implemented yet
