@@ -151,7 +151,7 @@ pub async fn open_channel(
         .create_data_channel(&label, None)
         .await
         .map_err(|e| {
-            peer::remove_peer(state, &target);
+            peer::remove_peer(state, &target, "create data channel failed");
             e.to_string()
         })?;
     let handle = Arc::new(ChannelHandle::new(dc));
@@ -175,17 +175,24 @@ pub async fn open_channel(
             _ = handle.opened.notified() => {}
             _ = aborted.changed() => {}
             _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                peer::remove_peer(state, &target);
+                eprintln!(
+                    "[webrtc] channel open timed out: target={} pc_state={:?} ice={:?} has_remote_desc={}",
+                    target,
+                    peer.pc.connection_state(),
+                    peer.pc.ice_connection_state(),
+                    peer.pc.remote_description().await.is_some(),
+                );
+                peer::remove_peer(state, &target, "channel open timed out");
                 return Err("channel open timed out".into());
             }
         }
     }
     if !handle.open.load(std::sync::atomic::Ordering::SeqCst) {
-        peer::remove_peer(state, &target);
         let reason = aborted
             .borrow()
             .clone()
             .unwrap_or_else(|| "connect cancelled".into());
+        peer::remove_peer(state, &target, &reason);
         return Err(reason);
     }
     Ok(channel_id)
@@ -297,7 +304,19 @@ fn remove_channel(state: &Arc<NetState>, channel_id: u64) -> Result<Arc<ChannelH
         .ok_or("channel not found")?;
     let handle = peer.channels.lock().unwrap().remove(&channel_id).unwrap();
     if peer.channels.lock().unwrap().is_empty() {
-        w.peers.retain(|_, p| !Arc::ptr_eq(p, &peer));
+        let target = w
+            .peers
+            .iter()
+            .find(|(_, p)| Arc::ptr_eq(p, &peer))
+            .map(|(t, _)| t.clone());
+        if let Some(target) = target {
+            w.peers.remove(&target);
+            let app = state.app.clone();
+            tauri::async_runtime::spawn(async move {
+                peer.close_channels(&app, "last channel closed").await;
+                let _ = peer.pc.close().await;
+            });
+        }
     }
     Ok(handle)
 }

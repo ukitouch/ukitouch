@@ -28,7 +28,7 @@ pub struct Peer {
 
 impl Peer {
     /// Close all channels on this peer.
-    async fn close_channels(&self, app: &AppHandle, reason: &str) {
+    pub(crate) async fn close_channels(&self, app: &AppHandle, reason: &str) {
         let _ = self.cancelled.send(Some(reason.to_string()));
         let channels: Vec<(u64, Arc<ChannelHandle>)> =
             self.channels.lock().unwrap().drain().collect();
@@ -130,16 +130,21 @@ async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, St
     // Clean up when the peer connection fails or closes.
     let net = state.clone();
     let target3 = target.clone();
+    let pc3 = pc.clone();
     pc.on_peer_connection_state_change(Box::new(move |s: RTCPeerConnectionState| {
         let net = net.clone();
         let target = target3.clone();
+        let pc4 = pc3.clone();
         Box::pin(async move {
-            if s == RTCPeerConnectionState::Failed || s == RTCPeerConnectionState::Closed {
-                let peer = net.webrtc.lock().unwrap().peers.get(&target).cloned();
-                if let Some(peer) = peer {
-                    peer.close_channels(&net.app, "peer connection failed")
-                        .await;
-                    net.webrtc.lock().unwrap().peers.remove(&target);
+            eprintln!("[webrtc] pc state {target}: {s:?}");
+            if s == RTCPeerConnectionState::Disconnected
+                || s == RTCPeerConnectionState::Failed
+                || s == RTCPeerConnectionState::Closed
+            {
+                // Only act if the map still holds this exact PC (a replacement PC may be there).
+                let cur = net.webrtc.lock().unwrap().peers.get(&target).cloned();
+                if cur.as_ref().is_some_and(|p| Arc::ptr_eq(&p.pc, &pc4)) {
+                    remove_peer(&net, &target, "peer connection failed");
                 }
             }
         })
@@ -167,6 +172,12 @@ pub async fn connect(state: &Arc<NetState>, target: String) -> Result<(), String
     Ok(())
 }
 
+/// The first `a=fingerprint:` line of an SDP, or None.
+fn fingerprint_of(sdp: &str) -> Option<String> {
+    sdp.lines()
+        .find_map(|l| l.strip_prefix("a=fingerprint:").map(str::to_string))
+}
+
 /// Handle an incoming signaling message (SDP / ICE) from `from`.
 async fn handle_signal(state: &Arc<NetState>, from: String, value: Value) -> Result<(), String> {
     // Remote peer aborted the connection.
@@ -177,6 +188,25 @@ async fn handle_signal(state: &Arc<NetState>, from: String, value: Value) -> Res
     if let Some(desc) = value.get("description") {
         let desc: RTCSessionDescription =
             serde_json::from_value(desc.clone()).map_err(|e| e.to_string())?;
+        // A changed DTLS fingerprint means the remote app restarted. Drop the stale peer
+        // (pion's implicit ICE restart keeps the stale DTLS/SCTP session).
+        if desc.sdp_type == RTCSdpType::Offer {
+            let existing = state.webrtc.lock().unwrap().peers.get(&from).cloned();
+            if let Some(existing) = existing {
+                if let Some(old) = existing.pc.remote_description().await {
+                    if let (Some(o), Some(n)) =
+                        (fingerprint_of(&old.sdp), fingerprint_of(&desc.sdp))
+                    {
+                        if o != n {
+                            eprintln!(
+                                "[webrtc] {from} offers a new DTLS identity, dropping stale peer"
+                            );
+                            remove_peer(state, &from, "stale peer replaced");
+                        }
+                    }
+                }
+            }
+        }
         let peer = get_peer(state, from.clone()).await?;
         if desc.sdp_type == RTCSdpType::Offer {
             peer.pc
@@ -258,8 +288,18 @@ pub async fn route(app: &AppHandle, state: &Arc<NetState>, name: &str, ev: Event
     }
 }
 
-pub fn remove_peer(state: &Arc<NetState>, target: &str) {
-    state.webrtc.lock().unwrap().peers.remove(target);
+/// Drop a peer from the map, close its channels, and actually close the
+/// PeerConnection (the map must never hold a live PC it doesn't know about).
+pub fn remove_peer(state: &Arc<NetState>, target: &str, reason: &str) {
+    let peer = state.webrtc.lock().unwrap().peers.remove(target);
+    if let Some(peer) = peer {
+        let app = state.app.clone();
+        let reason = reason.to_string();
+        tauri::async_runtime::spawn(async move {
+            peer.close_channels(&app, &reason).await;
+            let _ = peer.pc.close().await;
+        });
+    }
 }
 
 /// Tear down every peer connection.
