@@ -54,7 +54,7 @@ export function PeerDeviceSearch({
   const q = text.trim().toLowerCase();
   const filtered =
     q === "" ? options : options.filter((o) => o.label.toLowerCase().includes(q));
-  const showCreate = onCreate !== undefined && q !== "" && filtered.length === 0;
+  const showCreate = onCreate !== undefined && q !== "";
 
   const entries: ListboxEntry[] = filtered.map((o) => ({
     id: o.id,
