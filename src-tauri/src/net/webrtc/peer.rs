@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -12,34 +11,16 @@ use webrtc::peer_connection::sdp::sdp_type::RTCSdpType;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
-use super::channel::{self, ChannelHandle};
+use super::channel;
 use super::signaling::Event;
 use crate::net::state::NetState;
 
 pub struct Peer {
     pub pc: Arc<RTCPeerConnection>,
-    /// channel_id -> channel.
-    pub channels: Mutex<HashMap<u64, Arc<ChannelHandle>>>,
     /// Remote candidates that arrived before the remote description was set.
     pub pending_candidates: Mutex<Vec<RTCIceCandidateInit>>,
     /// Wakes pending `open_channel`s, set to `Some(reason)` when the peer is aborted.
     pub cancelled: tokio::sync::watch::Sender<Option<String>>,
-}
-
-impl Peer {
-    /// Close all channels on this peer.
-    pub(crate) async fn close_channels(&self, app: &AppHandle, reason: &str) {
-        let _ = self.cancelled.send(Some(reason.to_string()));
-        let channels: Vec<(u64, Arc<ChannelHandle>)> =
-            self.channels.lock().unwrap().drain().collect();
-        for (channel_id, handle) in channels {
-            let _ = app.emit(
-                "channel-close",
-                json!({ "channel_id": channel_id, "reason": reason }),
-            );
-            let _ = handle.dc.close().await;
-        }
-    }
 }
 
 /// Get or create the peer connection to `target`.
@@ -158,7 +139,6 @@ async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, St
         let mut w = state.webrtc.lock().unwrap();
         let peer = Arc::new(Peer {
             pc,
-            channels: Mutex::new(HashMap::new()),
             pending_candidates: Mutex::new(Vec::new()),
             cancelled: tokio::sync::watch::channel(None).0,
         });
@@ -296,10 +276,13 @@ pub async fn route(app: &AppHandle, state: &Arc<NetState>, name: &str, ev: Event
 pub fn remove_peer(state: &Arc<NetState>, target: &str, reason: &str) {
     let peer = state.webrtc.lock().unwrap().peers.remove(target);
     if let Some(peer) = peer {
-        let app = state.app.clone();
+        // Wake any dial blocked on this peer's open.
+        let _ = peer.cancelled.send(Some(reason.to_string()));
+        let net = state.clone();
+        let target = target.to_string();
         let reason = reason.to_string();
         tauri::async_runtime::spawn(async move {
-            peer.close_channels(&app, &reason).await;
+            channel::close_channels_in_target(&net, &target, &reason).await;
             let _ = peer.pc.close().await;
         });
     }
@@ -307,16 +290,10 @@ pub fn remove_peer(state: &Arc<NetState>, target: &str, reason: &str) {
 
 /// Tear down every peer connection.
 pub async fn close_all(state: &Arc<NetState>) -> Result<(), String> {
-    let peers: Vec<Arc<Peer>> = state
-        .webrtc
-        .lock()
-        .unwrap()
-        .peers
-        .drain()
-        .map(|(_, peer)| peer)
-        .collect();
-    for peer in peers {
-        peer.close_channels(&state.app, "connection closed").await;
+    let peers: Vec<(String, Arc<Peer>)> = state.webrtc.lock().unwrap().peers.drain().collect();
+    for (target, peer) in peers {
+        let _ = peer.cancelled.send(Some("connection closed".to_string()));
+        channel::close_channels_in_target(state, &target, "connection closed").await;
         let _ = peer.pc.close().await;
     }
     Ok(())

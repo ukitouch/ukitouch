@@ -17,6 +17,8 @@ use crate::net::state::NetState;
 pub struct WebrtcState {
     /// Target uuid -> peer.
     pub peers: HashMap<String, Arc<peer::Peer>>,
+    /// channel_id -> channel.
+    pub channels: Mutex<HashMap<u64, Arc<channel::ChannelHandle>>>,
     /// Named signaling connections ("primary", "temp").
     pub signaling: Mutex<HashMap<String, SignalingSender>>,
     /// Routes each signaling connection's events into this module.
