@@ -166,7 +166,12 @@ pub async fn open_channel(
         .lock()
         .unwrap()
         .insert(channel_id, handle.clone());
-    wire_channel(state.clone(), channel_id, handle.clone());
+    wire_channel(
+        state.clone(),
+        channel_id,
+        handle.clone(),
+        "data channel closed",
+    );
 
     // error handling
     let mut aborted = peer.cancelled.subscribe();
@@ -235,12 +240,17 @@ pub async fn register_incoming(
         );
         (channel_id, handle)
     };
-    wire_channel(state, channel_id, handle);
+    wire_channel(state, channel_id, handle, "data channel closed");
     Ok(())
 }
 
 /// Wire a channel's data events (open/close/message) to the frontend.
-pub fn wire_channel(state: Arc<NetState>, channel_id: u64, handle: Arc<ChannelHandle>) {
+pub fn wire_channel(
+    state: Arc<NetState>,
+    channel_id: u64,
+    handle: Arc<ChannelHandle>,
+    close_reason: &str,
+) {
     // on open
     let h = handle.clone();
     let app = state.app.clone();
@@ -271,12 +281,15 @@ pub fn wire_channel(state: Arc<NetState>, channel_id: u64, handle: Arc<ChannelHa
 
     // on close
     let net = state.clone();
+    let reason = close_reason.to_string();
     handle.dc.on_close(Box::new(move || {
         let net = net.clone();
+        let reason = reason.clone();
         Box::pin(async move {
-            let _ = net
-                .app
-                .emit("channel-close", json!({ "channel_id": channel_id }));
+            let _ = net.app.emit(
+                "channel-close",
+                json!({ "channel_id": channel_id, "reason": reason }),
+            );
             let _ = remove_channel(&net, channel_id);
         })
     }));

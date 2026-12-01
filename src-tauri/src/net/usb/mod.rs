@@ -138,7 +138,14 @@ pub async fn usb_open_channel(
         .insert(channel_id, ch);
 
     let app = ns.app.clone();
-    tokio::spawn(read_loop(app, ns.clone(), channel_id, read, forward_port));
+    tokio::spawn(read_loop(
+        app,
+        ns.clone(),
+        channel_id,
+        read,
+        forward_port,
+        "peer closed",
+    ));
 
     Ok(channel_id)
 }
@@ -159,9 +166,10 @@ pub async fn usb_close_channel(
         remove_forward(&ns, port);
     }
     let _ = ch.write.lock().await.shutdown().await;
-    let _ = ns
-        .app
-        .emit("usb-channel-close", json!({ "channel_id": channel_id }));
+    let _ = ns.app.emit(
+        "usb-channel-close",
+        json!({ "channel_id": channel_id, "reason": "user closed" }),
+    );
     Ok(())
 }
 
@@ -347,7 +355,7 @@ async fn handle_accept(app: AppHandle, ns: Arc<NetState>, mut stream: TcpStream)
         "usb-channel-open",
         json!({ "channel_id": channel_id, "label": label }),
     );
-    read_loop(app, ns, channel_id, read, None).await;
+    read_loop(app, ns, channel_id, read, None, "peer closed").await;
 }
 
 /// Send `{label}\n`, wait for the peer's `\n` ack.
@@ -407,12 +415,15 @@ async fn read_frame<R: AsyncRead + Unpin>(read: &mut R) -> Option<(bool, Vec<u8>
 }
 
 /// Loop that emit `usb-channel-data` per message, emit `usb-channel-close` on EOF.
+///
+/// `reason` is reported when the stream ends.
 async fn read_loop(
     app: AppHandle,
     ns: Arc<NetState>,
     channel_id: u64,
     mut read: OwnedReadHalf,
     forward_port: Option<u16>,
+    reason: &str,
 ) {
     while let Some((text, payload)) = read_frame(&mut read).await {
         let _ = app.emit(
@@ -433,6 +444,9 @@ async fn read_loop(
         .remove(&channel_id)
         .is_some();
     if closed {
-        let _ = app.emit("usb-channel-close", json!({ "channel_id": channel_id }));
+        let _ = app.emit(
+            "usb-channel-close",
+            json!({ "channel_id": channel_id, "reason": reason }),
+        );
     }
 }

@@ -51,12 +51,12 @@ function bindChannel(ch: Channel, peerLabel: string): void {
     }
   };
 
-  ch.onclose = () => {
+  ch.onclose = (e) => {
     if (channel === ch) {
       channel = null;
       pingStore.set({ connection: { status: "idle" } });
     }
-    log("channel closed");
+    log(`channel closed: ${(e as CustomEvent).detail?.reason ?? "<no detail>"}`);
   };
 
   ch.onerror = () => log("send error");

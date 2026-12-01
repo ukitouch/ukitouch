@@ -33,7 +33,10 @@ impl Peer {
         let channels: Vec<(u64, Arc<ChannelHandle>)> =
             self.channels.lock().unwrap().drain().collect();
         for (channel_id, handle) in channels {
-            let _ = app.emit("channel-close", json!({ "channel_id": channel_id }));
+            let _ = app.emit(
+                "channel-close",
+                json!({ "channel_id": channel_id, "reason": reason }),
+            );
             let _ = handle.dc.close().await;
         }
     }
