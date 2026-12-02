@@ -56,7 +56,6 @@ impl Handler {
 impl PeerConnectionEventHandler for Handler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         if let Ok(init) = event.candidate.to_json() {
-            eprintln!("{:?}", init);
             let _ = super::signal_send(
                 &self.state,
                 "primary",
