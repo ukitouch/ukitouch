@@ -2,12 +2,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::BytesMut;
 use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::Emitter;
-use webrtc::data_channel::data_channel_message::DataChannelMessage;
-use webrtc::data_channel::RTCDataChannel;
+use webrtc::data_channel::{DataChannel, DataChannelEvent};
 
 use super::peer;
 use crate::net::state::NetState;
@@ -22,7 +21,7 @@ const INBOUND_CAP: usize = 4 * 1024 * 1024;
 pub struct ChannelHandle {
     /// The other end of this channel.
     pub target: String,
-    pub dc: Arc<RTCDataChannel>,
+    pub dc: Arc<dyn DataChannel>,
     pub open: std::sync::atomic::AtomicBool,
     /// Pending (bytes, text) sends queued before the channel opened.
     pub buffer: Mutex<Vec<(Vec<u8>, bool)>>,
@@ -41,7 +40,7 @@ pub struct Inbound {
 }
 
 impl ChannelHandle {
-    pub fn new(target: &str, dc: Arc<RTCDataChannel>) -> Self {
+    pub fn new(target: &str, dc: Arc<dyn DataChannel>) -> Self {
         Self {
             target: target.to_string(),
             dc,
@@ -124,13 +123,13 @@ pub async fn send(
 }
 
 async fn send_now(handle: &ChannelHandle, data: Vec<u8>, text: bool) -> Result<(), String> {
-    let res: Result<usize, webrtc::Error> = if text {
+    let res = if text {
         handle
             .dc
             .send_text(String::from_utf8_lossy(&data).as_ref())
             .await
     } else {
-        handle.dc.send(&Bytes::from(data)).await
+        handle.dc.send(BytesMut::from(data.as_slice())).await
     };
     res.map(|_| ()).map_err(|e| e.to_string())
 }
@@ -149,14 +148,14 @@ pub async fn open_channel(
         .get(&target)
         .cloned()
         .ok_or_else(|| format!("no connection to {target}"))?;
-    let dc: Arc<RTCDataChannel> = peer
-        .pc
-        .create_data_channel(&label, None)
-        .await
-        .map_err(|e| {
-            peer::remove_peer(state, &target, "create data channel failed");
-            e.to_string()
-        })?;
+    let dc: Arc<dyn DataChannel> =
+        peer.pc
+            .create_data_channel(&label, None)
+            .await
+            .map_err(|e| {
+                peer::remove_peer(state, &target, "create data channel failed");
+                e.to_string()
+            })?;
     let handle = Arc::new(ChannelHandle::new(&target, dc));
 
     let channel_id = {
@@ -180,11 +179,12 @@ pub async fn open_channel(
             _ = handle.opened.notified() => {}
             _ = aborted.changed() => {}
             _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                let link = peer.link.lock().unwrap().clone();
                 eprintln!(
                     "[webrtc] channel open timed out: target={} pc_state={:?} ice={:?} has_remote_desc={}",
                     target,
-                    peer.pc.connection_state(),
-                    peer.pc.ice_connection_state(),
+                    link.pc,
+                    link.ice,
                     peer.pc.remote_description().await.is_some(),
                 );
                 peer::remove_peer(state, &target, "channel open timed out");
@@ -230,7 +230,7 @@ pub async fn close_channel(state: &Arc<NetState>, channel_id: u64) -> Result<(),
 pub async fn register_incoming(
     state: Arc<NetState>,
     target: String,
-    dc: Arc<RTCDataChannel>,
+    dc: Arc<dyn DataChannel>,
 ) -> Result<u64, String> {
     {
         let w = state.webrtc.lock().unwrap();
@@ -238,7 +238,7 @@ pub async fn register_incoming(
             return Err("no peer for target".into());
         }
     }
-    let label = dc.label().to_string();
+    let label = dc.label().await.unwrap_or_default();
     let handle = Arc::new(ChannelHandle::new(&target, dc));
     let channel_id = {
         let mut w = state.webrtc.lock().unwrap();
@@ -255,55 +255,45 @@ pub async fn register_incoming(
     Ok(channel_id)
 }
 
-/// Wire a channel's data events (open/close/message) to the frontend.
+/// Drain a channel's event stream and wire it to the frontend.
 pub fn wire_channel(
     state: Arc<NetState>,
     channel_id: u64,
     handle: Arc<ChannelHandle>,
     close_reason: &str,
 ) {
-    // on open
-    let h = handle.clone();
-    let app = state.app.clone();
-    handle.dc.on_open(Box::new(move || {
-        let handle = h.clone();
-        let app = app.clone();
-        Box::pin(async move {
-            handle.open.store(true, Ordering::SeqCst);
-            let _ = app.emit("channel-ready", json!({ "channel_id": channel_id }));
-            let queued: Vec<_> = handle.buffer.lock().unwrap().drain(..).collect();
-            for (data, text) in queued {
-                let _ = send_now(&handle, data, text).await;
-            }
-            handle.opened.notify_one();
-        })
-    }));
-
-    // on message
-    let h = handle.clone();
-    handle
-        .dc
-        .on_message(Box::new(move |msg: DataChannelMessage| {
-            let handle = h.clone();
-            Box::pin(async move {
-                push_inbound(&handle, &msg.data, msg.is_string);
-            })
-        }));
-
-    // on close
     let net = state.clone();
     let reason = close_reason.to_string();
-    handle.dc.on_close(Box::new(move || {
-        let net = net.clone();
-        let reason = reason.clone();
-        Box::pin(async move {
-            let _ = net.app.emit(
-                "channel-close",
-                json!({ "channel_id": channel_id, "reason": reason }),
-            );
-            let _ = remove_channel(&net, channel_id);
-        })
-    }));
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = handle.dc.poll().await {
+            match event {
+                DataChannelEvent::OnOpen => {
+                    handle.open.store(true, Ordering::SeqCst);
+                    let _ = net
+                        .app
+                        .emit("channel-ready", json!({ "channel_id": channel_id }));
+                    let queued: Vec<_> = handle.buffer.lock().unwrap().drain(..).collect();
+                    for (data, text) in queued {
+                        let _ = send_now(&handle, data, text).await;
+                    }
+                    handle.opened.notify_one();
+                }
+                DataChannelEvent::OnMessage(msg) => {
+                    push_inbound(&handle, &msg.data, msg.is_string);
+                }
+                DataChannelEvent::OnClose | DataChannelEvent::OnError => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        let _ = net.app.emit(
+            "channel-close",
+            json!({ "channel_id": channel_id, "reason": reason }),
+        );
+        let _ = remove_channel(&net, channel_id);
+    });
 }
 
 /// Find a channel by id.

@@ -2,25 +2,124 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
-use webrtc::api::APIBuilder;
-use webrtc::data_channel::RTCDataChannel;
-use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
-use webrtc::peer_connection::configuration::RTCConfiguration;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
-use webrtc::peer_connection::sdp::sdp_type::RTCSdpType;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::data_channel::DataChannel;
+use webrtc::peer_connection::{
+    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+    RTCIceCandidateInit, RTCIceConnectionState, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
+    RTCSdpType, RTCSessionDescription,
+};
 
 use super::channel;
 use super::signaling::Event;
 use crate::net::state::NetState;
 
+#[derive(Default, Clone)]
+pub struct LinkState {
+    pub pc: RTCPeerConnectionState,
+    pub ice: RTCIceConnectionState,
+}
+
 pub struct Peer {
-    pub pc: Arc<RTCPeerConnection>,
+    pub pc: Arc<dyn PeerConnection>,
+    /// Latest states reported by the connection, for logging.
+    pub link: Mutex<LinkState>,
     /// Remote candidates that arrived before the remote description was set.
     pub pending_candidates: Mutex<Vec<RTCIceCandidateInit>>,
     /// Wakes pending `open_channel`s, set to `Some(reason)` when the peer is aborted.
     pub cancelled: tokio::sync::watch::Sender<Option<String>>,
+}
+
+/// Bridges a peer connection's events back to signaling and the frontend.
+///
+/// `pc` is filled in once the connection this handler belongs to exists.
+struct Handler {
+    state: Arc<NetState>,
+    target: String,
+    pc: Mutex<Option<Arc<dyn PeerConnection>>>,
+}
+
+impl Handler {
+    fn peer(&self) -> Option<Arc<Peer>> {
+        let own = self.pc.lock().unwrap().clone()?;
+        self.state
+            .webrtc
+            .lock()
+            .unwrap()
+            .peers
+            .get(&self.target)
+            .filter(|p| Arc::ptr_eq(&p.pc, &own))
+            .cloned()
+    }
+}
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for Handler {
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if let Ok(init) = event.candidate.to_json() {
+            eprintln!("{:?}", init);
+            let _ = super::signal_send(
+                &self.state,
+                "primary",
+                &self.target,
+                json!({ "candidate": init }),
+            )
+            .await;
+        }
+    }
+
+    async fn on_negotiation_needed(&self) {
+        let state = self.state.clone();
+        let target = self.target.clone();
+        let Some(peer) = self.peer() else {
+            return;
+        };
+        let pc = peer.pc.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(offer) = pc.create_offer(None).await else {
+                return;
+            };
+            if pc.set_local_description(offer.clone()).await.is_ok() {
+                if let Err(e) =
+                    super::signal_send(&state, "primary", &target, json!({ "description": offer }))
+                        .await
+                {
+                    eprintln!("[webrtc] offer send to {} failed: {e}", target);
+                    let _ = abort(&state, target, "signaling unavailable").await;
+                }
+            }
+        });
+    }
+
+    async fn on_data_channel(&self, data_channel: Arc<dyn DataChannel>) {
+        let net = self.state.clone();
+        let target = self.target.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = channel::register_incoming(net, target, data_channel).await {
+                eprintln!("[webrtc] on_data_channel failed: {e}");
+            }
+        });
+    }
+
+    async fn on_connection_state_change(&self, s: RTCPeerConnectionState) {
+        eprintln!("[webrtc] pc state {}: {s:?}", self.target);
+        let Some(peer) = self.peer() else {
+            return;
+        };
+        peer.link.lock().unwrap().pc = s;
+
+        if s == RTCPeerConnectionState::Disconnected
+            || s == RTCPeerConnectionState::Failed
+            || s == RTCPeerConnectionState::Closed
+        {
+            remove_peer(&self.state, &self.target, "peer connection failed");
+        }
+    }
+
+    async fn on_ice_connection_state_change(&self, s: RTCIceConnectionState) {
+        if let Some(peer) = self.peer() {
+            peer.link.lock().unwrap().ice = s;
+        }
+    }
 }
 
 /// Get or create the peer connection to `target`.
@@ -32,113 +131,51 @@ async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, St
         }
     }
 
-    let api = APIBuilder::new().build();
-    let config = RTCConfiguration {
-        ice_servers: state
-            .webrtc
-            .lock()
-            .unwrap()
-            .ice_servers
-            .lock()
-            .unwrap()
-            .clone(),
-        ..Default::default()
-    };
-    let pc = Arc::new(
-        api.new_peer_connection(config)
+    let handler = Arc::new(Handler {
+        state: state.clone(),
+        target: target.clone(),
+        pc: Mutex::new(None),
+    });
+
+    let config = RTCConfigurationBuilder::new()
+        .with_ice_servers(
+            state
+                .webrtc
+                .lock()
+                .unwrap()
+                .ice_servers
+                .lock()
+                .unwrap()
+                .clone(),
+        )
+        .build();
+
+    let pc: Arc<dyn PeerConnection> = Arc::new(
+        PeerConnectionBuilder::new()
+            .with_configuration(config)
+            .with_handler(handler.clone())
+            .with_udp_addrs(vec!["0.0.0.0:0".to_string(), "[::]:0".to_string()])
+            .build()
             .await
             .map_err(|e| e.to_string())?,
     );
 
-    // Forward local ICE candidates to the peer.
-    let ice_state = state.clone();
-    let ice_target = target.clone();
-    pc.on_ice_candidate(Box::new(move |c: Option<RTCIceCandidate>| {
-        let state = ice_state.clone();
-        let target = ice_target.clone();
-        Box::pin(async move {
-            if let Some(c) = c {
-                if let Ok(init) = c.to_json() {
-                    let _ = super::signal_send(
-                        &state,
-                        "primary",
-                        &target,
-                        json!({ "candidate": init }),
-                    )
-                    .await;
-                }
-            }
-        })
-    }));
+    // The handler was built before its connection existed.
+    *handler.pc.lock().unwrap() = Some(pc.clone());
 
-    // Create an offer when the pc needs.
-    let pc2 = pc.clone();
-    let negotiation_state = state.clone();
-    let negotiation_target = target.clone();
-    pc.on_negotiation_needed(Box::new(move || {
-        let pc = pc2.clone();
-        let state = negotiation_state.clone();
-        let target = negotiation_target.clone();
-        Box::pin(async move {
-            if let Ok(offer) = pc.create_offer(None).await {
-                if pc.set_local_description(offer.clone()).await.is_ok() {
-                    if let Err(e) = super::signal_send(
-                        &state,
-                        "primary",
-                        &target,
-                        json!({ "description": offer }),
-                    )
-                    .await
-                    {
-                        eprintln!("[webrtc] offer send to {} failed: {e}", target);
-                        let _ = abort(&state, target.clone(), "signaling unavailable").await;
-                    }
-                }
-            }
-        })
-    }));
-
-    // Register remote-initiated channels.
-    let net = state.clone();
-    let target2 = target.clone();
-    pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
-        let net = net.clone();
-        let target = target2.clone();
-        Box::pin(async move {
-            if let Err(e) = channel::register_incoming(net, target, dc).await {
-                eprintln!("[webrtc] on_data_channel failed: {e}");
-            }
-        })
-    }));
-
-    // Clean up when the peer connection fails or closes.
-    let net = state.clone();
-    let target3 = target.clone();
-    let pc3 = pc.clone();
-    pc.on_peer_connection_state_change(Box::new(move |s: RTCPeerConnectionState| {
-        let net = net.clone();
-        let target = target3.clone();
-        let pc4 = pc3.clone();
-        Box::pin(async move {
-            eprintln!("[webrtc] pc state {target}: {s:?}");
-            if s == RTCPeerConnectionState::Disconnected
-                || s == RTCPeerConnectionState::Failed
-                || s == RTCPeerConnectionState::Closed
-            {
-                // Only act if the map still holds this exact PC (a replacement PC may be there).
-                let cur = net.webrtc.lock().unwrap().peers.get(&target).cloned();
-                if cur.as_ref().is_some_and(|p| Arc::ptr_eq(&p.pc, &pc4)) {
-                    remove_peer(&net, &target, "peer connection failed");
-                }
-            }
-        })
-    }));
-
-    // construct Peer
     let peer = {
         let mut w = state.webrtc.lock().unwrap();
+        // Another caller may have built the same target while this one was coming up.
+        if let Some(existing) = w.peers.get(&target) {
+            let loser = pc.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = loser.close().await;
+            });
+            return Ok(existing.clone());
+        }
         let peer = Arc::new(Peer {
             pc,
+            link: Mutex::new(LinkState::default()),
             pending_candidates: Mutex::new(Vec::new()),
             cancelled: tokio::sync::watch::channel(None).0,
         });
