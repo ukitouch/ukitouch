@@ -14,15 +14,23 @@ use super::signaling::Event;
 use crate::net::state::NetState;
 
 #[derive(Default, Clone)]
-pub struct LinkState {
+pub struct ConnState {
     pub pc: RTCPeerConnectionState,
     pub ice: RTCIceConnectionState,
 }
 
+/// Report a peer connection's status to the frontend.
+fn emit_conn_state(state: &Arc<NetState>, target: &str, conn: ConnState) {
+    let _ = state.app.emit(
+        "peer-status",
+        json!({ "target": target, "pc": conn.pc.to_string(), "ice": conn.ice.to_string() }),
+    );
+}
+
 pub struct Peer {
     pub pc: Arc<dyn PeerConnection>,
-    /// Latest states reported by the connection, for logging.
-    pub link: Mutex<LinkState>,
+    /// Latest states reported by this connection.
+    pub conn: Mutex<ConnState>,
     /// Remote candidates that arrived before the remote description was set.
     pub pending_candidates: Mutex<Vec<RTCIceCandidateInit>>,
     /// Wakes pending `open_channel`s, set to `Some(reason)` when the peer is aborted.
@@ -104,7 +112,12 @@ impl PeerConnectionEventHandler for Handler {
         let Some(peer) = self.peer() else {
             return;
         };
-        peer.link.lock().unwrap().pc = s;
+        let conn = {
+            let mut conn = peer.conn.lock().unwrap();
+            conn.pc = s;
+            conn.clone()
+        };
+        emit_conn_state(&self.state, &self.target, conn);
 
         if s == RTCPeerConnectionState::Disconnected
             || s == RTCPeerConnectionState::Failed
@@ -116,7 +129,12 @@ impl PeerConnectionEventHandler for Handler {
 
     async fn on_ice_connection_state_change(&self, s: RTCIceConnectionState) {
         if let Some(peer) = self.peer() {
-            peer.link.lock().unwrap().ice = s;
+            let conn = {
+                let mut conn = peer.conn.lock().unwrap();
+                conn.ice = s;
+                conn.clone()
+            };
+            emit_conn_state(&self.state, &self.target, conn);
         }
     }
 }
@@ -174,13 +192,15 @@ async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, St
         }
         let peer = Arc::new(Peer {
             pc,
-            link: Mutex::new(LinkState::default()),
+            conn: Mutex::new(ConnState::default()),
             pending_candidates: Mutex::new(Vec::new()),
             cancelled: tokio::sync::watch::channel(None).0,
         });
         w.peers.insert(target.clone(), peer.clone());
         peer
     };
+
+    emit_conn_state(&state, &target, peer.conn.lock().unwrap().clone());
 
     Ok(peer)
 }
@@ -312,6 +332,14 @@ pub async fn route(app: &AppHandle, state: &Arc<NetState>, name: &str, ev: Event
 pub fn remove_peer(state: &Arc<NetState>, target: &str, reason: &str) {
     let peer = state.webrtc.lock().unwrap().peers.remove(target);
     if let Some(peer) = peer {
+        emit_conn_state(
+            state,
+            target,
+            ConnState {
+                pc: RTCPeerConnectionState::Closed,
+                ice: RTCIceConnectionState::Closed,
+            },
+        );
         // Wake any dial blocked on this peer's open.
         let _ = peer.cancelled.send(Some(reason.to_string()));
         let net = state.clone();
@@ -328,6 +356,14 @@ pub fn remove_peer(state: &Arc<NetState>, target: &str, reason: &str) {
 pub async fn close_all(state: &Arc<NetState>) -> Result<(), String> {
     let peers: Vec<(String, Arc<Peer>)> = state.webrtc.lock().unwrap().peers.drain().collect();
     for (target, peer) in peers {
+        emit_conn_state(
+            state,
+            &target,
+            ConnState {
+                pc: RTCPeerConnectionState::Closed,
+                ice: RTCIceConnectionState::Closed,
+            },
+        );
         let _ = peer.cancelled.send(Some("connection closed".to_string()));
         channel::close_channels_in_target(state, &target, "connection closed").await;
         let _ = peer.pc.close().await;
@@ -341,6 +377,14 @@ pub async fn abort(state: &Arc<NetState>, target: String, reason: &str) -> Resul
     let Some(peer) = peer else {
         return Ok(()); // nothing pending
     };
+    emit_conn_state(
+        state,
+        &target,
+        ConnState {
+            pc: RTCPeerConnectionState::Closed,
+            ice: RTCIceConnectionState::Closed,
+        },
+    );
     let _ = peer.cancelled.send(Some(reason.to_string()));
     let _ = peer.pc.close().await;
     Ok(())

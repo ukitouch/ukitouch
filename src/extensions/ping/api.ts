@@ -69,6 +69,21 @@ export function initPing(ctx: NetContext): void {
   pingStore.set({ devices: ctx.getKnownDevices() });
   ctx.onDeviceSeen((devices) => pingStore.set({ devices }));
 
+  // Log every peer status change.
+  let lastStates = new Map<string, string>();
+  ctx.onPeerStatus((peers) => {
+    const next = new Map(
+      peers.map((p) => [p.id, `${p.state} (pc=${p.pc} ice=${p.ice})`])
+    );
+    for (const [target, desc] of next) {
+      if (lastStates.get(target) !== desc) log(`peer ${target} -> ${desc}`);
+    }
+    for (const target of lastStates.keys()) {
+      if (!next.has(target)) log(`peer ${target} -> gone`);
+    }
+    lastStates = next;
+  });
+
   // A remote peer opening a "ping" channel lands here.
   ctx.onChannel((ch) => {
     log("incoming channel");

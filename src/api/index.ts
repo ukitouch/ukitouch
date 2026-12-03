@@ -33,6 +33,7 @@ export type {
 
 export type { DeviceRecord, CoreProtocol } from "../core/db/types";
 export type { Channel, ChannelReadyState, OpenSpec, WebRtcOpenSpec, UsbOpenSpec, BleOpenSpec } from "../core/transport";
+export type { PeerStatus, PeerConnState } from "../core/transport/peers";
 
 export type { SelectOption, SelectProps } from "../components/Select";
 export type { UsbDevice } from "../core/transport/usb";

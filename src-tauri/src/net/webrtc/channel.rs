@@ -179,12 +179,12 @@ pub async fn open_channel(
             _ = handle.opened.notified() => {}
             _ = aborted.changed() => {}
             _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                let link = peer.link.lock().unwrap().clone();
+                let conn = peer.conn.lock().unwrap().clone();
                 eprintln!(
                     "[webrtc] channel open timed out: target={} pc_state={:?} ice={:?} has_remote_desc={}",
                     target,
-                    link.pc,
-                    link.ice,
+                    conn.pc,
+                    conn.ice,
                     peer.pc.remote_description().await.is_some(),
                 );
                 peer::remove_peer(state, &target, "channel open timed out");
