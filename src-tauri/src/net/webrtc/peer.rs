@@ -119,10 +119,9 @@ impl PeerConnectionEventHandler for Handler {
         };
         emit_conn_state(&self.state, &self.target, conn);
 
-        if s == RTCPeerConnectionState::Disconnected
-            || s == RTCPeerConnectionState::Failed
-            || s == RTCPeerConnectionState::Closed
-        {
+        // `Disconnected` is left alone: the ICE agent keeps its keepalives running
+        // and either returns to `Connected` or reaches `Failed` on its own timers.
+        if s == RTCPeerConnectionState::Failed || s == RTCPeerConnectionState::Closed {
             remove_peer(&self.state, &self.target, "peer connection failed");
         }
     }
