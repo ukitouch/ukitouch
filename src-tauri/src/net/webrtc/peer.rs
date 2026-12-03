@@ -170,10 +170,14 @@ async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, St
         PeerConnectionBuilder::new()
             .with_configuration(config)
             .with_handler(handler.clone())
-            .with_udp_addrs(vec!["0.0.0.0:0".to_string(), "[::]:0".to_string()])
+            .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
             .build()
             .await
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| {
+                eprintln!("[webrtc] build failed: {e}");
+                // usually triggered by a poor network, see if other issues occur in the future
+                "network unavailable".to_string()
+            })?,
     );
 
     // The handler was built before its connection existed.
