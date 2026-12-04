@@ -344,3 +344,67 @@ fn remove_channel(state: &Arc<NetState>, channel_id: u64) -> Result<Arc<ChannelH
     }
     Ok(handle)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// App handle for NetState.
+    /// 
+    /// Unsure if further will free this from NetState, but for now it's fine.
+    fn app() -> &'static tauri::AppHandle<tauri::Wry> {
+        static HANDLE: std::sync::OnceLock<tauri::AppHandle<tauri::Wry>> =
+            std::sync::OnceLock::new();
+        HANDLE.get_or_init(|| {
+            let app = tauri::Builder::default()
+                .any_thread()
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let handle = app.handle().clone();
+            std::mem::forget(app);
+            handle
+        })
+    }
+
+    fn net_state() -> Arc<NetState> {
+        Arc::new(NetState::new(app().clone()))
+    }
+
+    fn channels_of(state: &Arc<NetState>, target: &str) -> usize {
+        state
+            .webrtc
+            .lock()
+            .unwrap()
+            .channels
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| c.target == target)
+            .count()
+    }
+
+    /// A teardown from an older attempt dropped the peer, the following dial should re-create it
+    /// instead of trusting it is right here.
+    /// See https://github.com/ukitouch/ukitouch/issues/13
+    #[test]
+    fn open_channel_ensures_the_peer() {
+        tauri::async_runtime::block_on(async {
+            let state = net_state();
+            let target = "1234567890";
+            let statuses: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen = statuses.clone();
+            tauri::Listener::listen(app(), "peer-status", move |e| {
+                seen.lock().unwrap().push(e.payload().to_string());
+            });
+
+            assert!(state.webrtc.lock().unwrap().peers.is_empty());
+            let _ = open_channel(&state, target.to_string(), "label".into()).await;
+
+            assert!(
+                statuses.lock().unwrap().iter().any(|s| s.contains(target)),
+                "the dial failed without creating a connection to `{target}`"
+            );
+            assert_eq!(channels_of(&state, target), 0);
+        });
+    }
+}
