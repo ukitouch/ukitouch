@@ -5,8 +5,9 @@ use tauri::{AppHandle, Emitter};
 use webrtc::data_channel::DataChannel;
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
-    RTCIceCandidateInit, RTCIceConnectionState, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
-    RTCSdpType, RTCSessionDescription,
+    RTCIceCandidateInit, RTCIceConnectionState, RTCIceGatheringState,
+    RTCPeerConnectionIceErrorEvent, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSdpType,
+    RTCSessionDescription, RTCSignalingState,
 };
 
 use super::channel;
@@ -135,6 +136,21 @@ impl PeerConnectionEventHandler for Handler {
             };
             emit_conn_state(&self.state, &self.target, conn);
         }
+    }
+
+    async fn on_ice_candidate_error(&self, e: RTCPeerConnectionIceErrorEvent) {
+        eprintln!(
+            "[webrtc] candidate error {}: url={} code={} {} (gathered from {}:{})",
+            self.target, e.url, e.error_code, e.error_text, e.address, e.port
+        );
+    }
+
+    async fn on_ice_gathering_state_change(&self, s: RTCIceGatheringState) {
+        eprintln!("[webrtc] gathering {}: {s}", self.target);
+    }
+
+    async fn on_signaling_state_change(&self, s: RTCSignalingState) {
+        eprintln!("[webrtc] signaling state {}: {s}", self.target);
     }
 }
 
