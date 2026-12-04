@@ -22,4 +22,4 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml
