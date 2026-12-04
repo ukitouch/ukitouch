@@ -67,7 +67,8 @@ pub async fn net_configure(
 /// Establish a WebRTC connection to `target`.
 #[tauri::command]
 pub async fn webrtc_connect(state: State<'_, Arc<NetState>>, target: String) -> Result<(), String> {
-    peer::connect(state.inner(), target).await
+    peer::get_peer(state.inner(), target).await?;
+    Ok(())
 }
 
 /// Open a data channel labelled `label` on the connection to `target`.

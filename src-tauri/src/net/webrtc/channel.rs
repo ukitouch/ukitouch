@@ -140,14 +140,7 @@ pub async fn open_channel(
     target: String,
     label: String,
 ) -> Result<u64, String> {
-    let peer = state
-        .webrtc
-        .lock()
-        .unwrap()
-        .peers
-        .get(&target)
-        .cloned()
-        .ok_or_else(|| format!("no connection to {target}"))?;
+    let peer = peer::get_peer(state, target.clone()).await?;
     let dc: Arc<dyn DataChannel> =
         peer.pc
             .create_data_channel(&label, None)

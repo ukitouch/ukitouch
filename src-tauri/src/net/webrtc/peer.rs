@@ -155,7 +155,7 @@ impl PeerConnectionEventHandler for Handler {
 }
 
 /// Get or create the peer connection to `target`.
-async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, String> {
+pub async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, String> {
     {
         let w = state.webrtc.lock().unwrap();
         if let Some(p) = w.peers.get(&target) {
@@ -222,12 +222,6 @@ async fn get_peer(state: &Arc<NetState>, target: String) -> Result<Arc<Peer>, St
     emit_conn_state(&state, &target, peer.conn.lock().unwrap().clone());
 
     Ok(peer)
-}
-
-/// Establish a peer connection to `target`, reusing a live one.
-pub async fn connect(state: &Arc<NetState>, target: String) -> Result<(), String> {
-    get_peer(state, target).await?;
-    Ok(())
 }
 
 /// The first `a=fingerprint:` line of an SDP, or None.
