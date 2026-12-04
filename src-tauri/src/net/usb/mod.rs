@@ -12,7 +12,11 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
-use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
+use tokio::{
+    net::TcpListener,
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
 
 #[cfg(not(target_os = "android"))]
 use self::adb::{dial_forward, ensure_reverse, list_adb_devices, usb_poll_loop, Adb};
@@ -26,6 +30,8 @@ const FORWARD_PORT: u16 = 21701;
 const KIND_TEXT: u8 = 1;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 pub struct UsbState {
     /// serial -> adb connection
@@ -191,8 +197,7 @@ pub async fn usb_listen_start(
     {
         let usb = ns.usb.lock().map_err(|e| e.to_string())?;
         if usb.listener_handle.is_some() {
-            // TODO: restart listener
-            return Err("Already listening".to_string());
+            return Ok(());
         }
     }
 
@@ -321,8 +326,8 @@ async fn usb_listen_loop(app: AppHandle, ns: Arc<NetState>, listener: TcpListene
                 tokio::spawn(handle_accept(app, ns.clone(), stream));
             }
             Err(e) => {
-                eprintln!("[listen] Accept failed: {}", e);
-                break;
+                eprintln!("[usb] accept failed: {e}");
+                sleep(ACCEPT_RETRY_DELAY).await;
             }
         }
     }
