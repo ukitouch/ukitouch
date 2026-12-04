@@ -264,9 +264,9 @@ pub fn connect(url: &str, id: String, force: bool) -> (SignalingSender, Signalin
                 break;
             }
 
-            attempt = 1;
-            eprintln!("[sig] dropped; retry in {RETRY_MIN:?}");
-            tokio::time::sleep(RETRY_MIN).await;
+            attempt = 0;
+            eprintln!("[sig] dropped, retrying...");
+            // loop back and reconnect
         }
     });
 
