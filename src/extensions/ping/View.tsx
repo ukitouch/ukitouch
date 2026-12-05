@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   cancelConnect,
   disconnect,
+  measureRtt,
   openPingChannel,
   openPingChannelByUuid,
   openUsbPingChannel,
@@ -103,6 +104,12 @@ export default function PingView() {
           >
             Ping
           </Button>
+          <Button
+            onClick={measureRtt}
+            disabled={status !== "connected"}
+          >
+            RTT
+          </Button>
         </div>
       </div>
     </div>
@@ -146,6 +153,12 @@ export default function PingView() {
         >
           Ping
         </Button>
+        <Button
+          onClick={measureRtt}
+          disabled={status !== "connected"}
+        >
+          RTT
+        </Button>
       </div>
     </div>
   );
@@ -166,6 +179,12 @@ export default function PingView() {
           disabled={status !== "connected"}
         >
           Ping
+        </Button>
+        <Button
+          onClick={measureRtt}
+          disabled={status !== "connected"}
+        >
+          RTT
         </Button>
       </div>
     </>

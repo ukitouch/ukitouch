@@ -439,6 +439,12 @@ class WebRtcChannel implements Channel {
     this.readyState = "closed";
   }
 
+  getRtt(): Promise<number | null> {
+    return invoke<number | null>("channel_rtt", {
+      channel: { kind: "webrtc", channelId: this.channelId },
+    });
+  }
+
   async bindPipe(addr: string): Promise<Disposable> {
     const { id } = await invoke<{ id: number }>("pipe_bind", {
       target: { kind: "webrtc", channelId: this.channelId },

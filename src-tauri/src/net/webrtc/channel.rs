@@ -1,12 +1,13 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::Emitter;
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
+use webrtc::peer_connection::{RTCStatsReportEntry, StatsSelector};
 
 use super::peer;
 use crate::net::state::NetState;
@@ -287,6 +288,30 @@ pub fn wire_channel(
         );
         let _ = remove_channel(&net, channel_id);
     });
+}
+
+/// Round-trip time measured for the peer connection carrying `channel_id`,
+///
+/// `None` until ICE has measured the selected pair.
+pub async fn rtt(state: &Arc<NetState>, channel_id: u64) -> Result<Option<f64>, String> {
+    let target = find_channel(state, channel_id)?.target.clone();
+    let pc = state
+        .webrtc
+        .lock()
+        .unwrap()
+        .peers
+        .get(&target)
+        .map(|p| p.pc.clone());
+    let Some(pc) = pc else { return Ok(None) };
+
+    let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+    let rtt = report.iter().find_map(|entry| match entry {
+        RTCStatsReportEntry::IceCandidatePair(pair) if pair.nominated => {
+            Some(pair.current_round_trip_time * 1000.0)
+        }
+        _ => None,
+    });
+    Ok(rtt)
 }
 
 /// Find a channel by id.

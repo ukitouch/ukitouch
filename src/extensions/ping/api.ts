@@ -171,6 +171,14 @@ export function sendPing(): void {
   log("ping");
 }
 
+export function measureRtt(): void {
+  if (!channel) return;
+  channel.getRtt().then(
+    (ms) => log(ms === null ? "rtt null" : `rtt ${ms.toFixed(1)}ms`),
+    (e) => log(`rtt failed: ${String(e)}`),
+  );
+}
+
 function log(line: string): void {
   const stamp = new Date().toLocaleTimeString();
   pingStore.set({

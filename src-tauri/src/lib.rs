@@ -15,6 +15,7 @@ use extensions::{
     },
 };
 use host::get_host_info;
+use net::channel_rtt;
 use net::pipe::{pipe_bind, pipe_unbind, PipeState};
 use net::state::NetState;
 use net::usb::{
@@ -115,6 +116,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             net_configure,
+            channel_rtt,
             sig_connect,
             sig_disconnect,
             sig_send,
