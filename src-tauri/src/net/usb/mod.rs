@@ -1,9 +1,10 @@
 #[cfg(not(target_os = "android"))]
 mod adb;
+pub mod probe;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -30,13 +31,8 @@ const FORWARD_PORT: u16 = 21701;
 
 /// A text message kind byte in the channel framing, see [`read_frame`].
 const KIND_TEXT: u8 = 1;
-/// A round-trip probe kind.
+/// An RTT probe kind, see [`probe`].
 const KIND_RTT: u8 = 2;
-
-/// RTT probe interval
-const PROBE_INTERVAL: Duration = Duration::from_secs(2);
-/// Max number of RTT probes to send before giving up.
-const PROBE_ATTEMPTS: u32 = 4;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -75,18 +71,7 @@ struct UsbChannel {
     /// Host port of this channel's forward tunnel, removed on close.
     forward_port: Option<u16>,
     /// An RTT probe.
-    probe: std::sync::Mutex<Probe>,
-}
-
-/// A channel's round-trip probing.
-#[derive(Default)]
-struct Probe {
-    /// When we sent a probe.
-    sent: Option<Instant>,
-    /// When we received a reply.
-    rtt_ms: Option<f64>,
-    /// Failed attemps of probing.
-    missed: u32,
+    probe: std::sync::Mutex<probe::State>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -165,7 +150,7 @@ pub async fn usb_open_channel(
     let ch = Arc::new(UsbChannel {
         write: tokio::sync::Mutex::new(write),
         forward_port,
-        probe: std::sync::Mutex::new(Probe::default()),
+        probe: std::sync::Mutex::new(probe::State::default()),
     });
     ns.usb
         .lock()
@@ -182,7 +167,7 @@ pub async fn usb_open_channel(
         forward_port,
         "peer closed",
     ));
-    tokio::spawn(probe_loop(ns.clone(), channel_id));
+    tokio::spawn(probe::run(ns.clone(), channel_id));
 
     Ok(channel_id)
 }
@@ -393,7 +378,7 @@ async fn handle_accept(app: AppHandle, ns: Arc<NetState>, mut stream: TcpStream)
     let ch = Arc::new(UsbChannel {
         write: tokio::sync::Mutex::new(write),
         forward_port: None,
-        probe: std::sync::Mutex::new(Probe::default()),
+        probe: std::sync::Mutex::new(probe::State::default()),
     });
     ns.usb.lock().unwrap().channels.insert(channel_id, ch);
 
@@ -401,50 +386,8 @@ async fn handle_accept(app: AppHandle, ns: Arc<NetState>, mut stream: TcpStream)
         "usb-channel-open",
         json!({ "channel_id": channel_id, "label": label }),
     );
-    tokio::spawn(probe_loop(ns.clone(), channel_id));
+    tokio::spawn(probe::run(ns.clone(), channel_id));
     read_loop(app, ns, channel_id, read, None, "peer closed").await;
-}
-
-/// Read the round trip last measured for a channel.
-pub fn rtt(ns: &Arc<NetState>, channel_id: u64) -> Result<Option<f64>, String> {
-    let ch = {
-        let usb = ns.usb.lock().map_err(|e| e.to_string())?;
-        usb.channels
-            .get(&channel_id)
-            .cloned()
-            .ok_or("channel not found".to_string())?
-    };
-    let rtt_ms = ch.probe.lock().unwrap().rtt_ms;
-    Ok(rtt_ms)
-}
-
-/// Measure the RTT of a channel and cache it.
-async fn probe_loop(ns: Arc<NetState>, channel_id: u64) {
-    let mut tick = tokio::time::interval(PROBE_INTERVAL);
-    loop {
-        tick.tick().await;
-        let ch = {
-            let usb = ns.usb.lock().unwrap();
-            usb.channels.get(&channel_id).cloned()
-        };
-        let Some(ch) = ch else { return };
-
-        {
-            let mut probe = ch.probe.lock().unwrap();
-            if probe.sent.take().is_some() {
-                probe.missed += 1;
-            }
-            if probe.missed >= PROBE_ATTEMPTS {
-                return;
-            }
-            probe.sent = Some(Instant::now());
-        }
-
-        let mut write = ch.write.lock().await;
-        if write.write_all(&[0, 0, 0, 0, KIND_RTT]).await.is_err() {
-            return;
-        }
-    }
 }
 
 /// Send `{label}\n`, wait for the peer's `\n` ack.
@@ -503,17 +446,6 @@ async fn read_frame<R: AsyncRead + Unpin>(read: &mut R) -> Option<(u8, Vec<u8>)>
     Some((head[4], payload))
 }
 
-/// Answer a probe on `channel_id` with [`KIND_RTT`] | 0x80.
-async fn answer_probe(ns: &Arc<NetState>, channel_id: u64) {
-    let ch = {
-        let usb = ns.usb.lock().unwrap();
-        usb.channels.get(&channel_id).cloned()
-    };
-    let Some(ch) = ch else { return };
-    let mut write = ch.write.lock().await;
-    let _ = write.write_all(&[0, 0, 0, 0, KIND_RTT | 0x80]).await;
-}
-
 /// Loop that emit `usb-channel-data` per message, emit `usb-channel-close` on EOF.
 ///
 /// `reason` is reported when the stream ends.
@@ -527,23 +459,7 @@ async fn read_loop(
 ) {
     while let Some((kind, payload)) = read_frame(&mut read).await {
         if kind == KIND_RTT {
-            answer_probe(&ns, channel_id).await;
-            continue;
-        }
-
-        // RTT ack: KIND_RTT | 0x80
-        if kind == KIND_RTT | 0x80 {
-            let ch = {
-                let usb = ns.usb.lock().unwrap();
-                usb.channels.get(&channel_id).cloned()
-            };
-            if let Some(ch) = ch {
-                let mut probe = ch.probe.lock().unwrap();
-                probe.missed = 0;
-                if let Some(sent) = probe.sent.take() {
-                    probe.rtt_ms = Some(sent.elapsed().as_secs_f64() * 1000.0);
-                }
-            }
+            probe::handle(&ns, channel_id, &payload).await;
             continue;
         }
         let _ = app.emit(

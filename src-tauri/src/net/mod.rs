@@ -29,7 +29,7 @@ pub async fn channel_rtt(
 ) -> Result<Option<f64>, String> {
     match channel {
         ChanRef::Webrtc { channel_id } => webrtc::channel::rtt(net.inner(), channel_id).await,
-        ChanRef::Usb { channel_id } => usb::rtt(net.inner(), channel_id),
+        ChanRef::Usb { channel_id } => usb::probe::read(net.inner(), channel_id),
     }
 }
 
