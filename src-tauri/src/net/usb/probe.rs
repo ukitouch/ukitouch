@@ -7,7 +7,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::net::state::NetState;
 
-use super::KIND_RTT;
+use super::{frame, KIND_RTT};
 
 /// Payload byte of a probe we send.
 const PROBE: u8 = 0;
@@ -54,7 +54,7 @@ pub async fn handle(ns: &Arc<NetState>, channel_id: u64, payload: &[u8]) {
     match payload.first().copied() {
         Some(PROBE) => {
             let mut write = ch.write.lock().await;
-            let _ = write.write_all(&[1, 0, 0, 0, KIND_RTT, REPLY]).await;
+            let _ = write.write_all(&frame(KIND_RTT, &[REPLY])).await;
         }
         Some(REPLY) => {
             let mut probe = ch.probe.lock().unwrap();
@@ -90,11 +90,7 @@ pub async fn run(ns: Arc<NetState>, channel_id: u64) {
         }
 
         let mut write = ch.write.lock().await;
-        if write
-            .write_all(&[1, 0, 0, 0, KIND_RTT, PROBE])
-            .await
-            .is_err()
-        {
+        if write.write_all(&frame(KIND_RTT, &[PROBE])).await.is_err() {
             return;
         }
     }

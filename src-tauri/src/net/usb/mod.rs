@@ -29,10 +29,20 @@ use crate::net::state::NetState;
 const REVERSE_PORT: u16 = 21700;
 const FORWARD_PORT: u16 = 21701;
 
-/// A text message kind byte in the channel framing, see [`read_frame`].
+/// Kind byte of a binary message.
+const KIND_BINARY: u8 = 0;
+/// Kind byte of a text message.
 const KIND_TEXT: u8 = 1;
-/// An RTT probe kind, see [`probe`].
+/// Kind byte of an RTT probe, see [`probe`].
 const KIND_RTT: u8 = 2;
+
+/// One `[len][kind][payload]` wire frame.
+fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut v = (payload.len() as u32).to_le_bytes().to_vec();
+    v.push(kind);
+    v.extend_from_slice(payload);
+    v
+}
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -305,10 +315,10 @@ pub async fn send(
             .ok_or("channel not found".to_string())?
     };
     let mut write = ch.write.lock().await;
-    let mut frame = (data.len() as u32).to_le_bytes().to_vec();
-    frame.push(if text { KIND_TEXT } else { 0 });
-    frame.extend_from_slice(&data);
-    write.write_all(&frame).await.map_err(|e| e.to_string())
+    write
+        .write_all(&frame(if text { KIND_TEXT } else { KIND_BINARY }, &data))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Drop the adb connections when all channels are useless.
