@@ -348,27 +348,7 @@ fn remove_channel(state: &Arc<NetState>, channel_id: u64) -> Result<Arc<ChannelH
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// App handle for NetState.
-    /// 
-    /// Unsure if further will free this from NetState, but for now it's fine.
-    fn app() -> &'static tauri::AppHandle<tauri::Wry> {
-        static HANDLE: std::sync::OnceLock<tauri::AppHandle<tauri::Wry>> =
-            std::sync::OnceLock::new();
-        HANDLE.get_or_init(|| {
-            let app = tauri::Builder::default()
-                .any_thread()
-                .build(tauri::test::mock_context(tauri::test::noop_assets()))
-                .unwrap();
-            let handle = app.handle().clone();
-            std::mem::forget(app);
-            handle
-        })
-    }
-
-    fn net_state() -> Arc<NetState> {
-        Arc::new(NetState::new(app().clone()))
-    }
+    use crate::net::test_util::{app, net_state};
 
     fn channels_of(state: &Arc<NetState>, target: &str) -> usize {
         state
