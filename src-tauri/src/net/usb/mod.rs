@@ -19,7 +19,9 @@ use tokio::{
 };
 
 #[cfg(not(target_os = "android"))]
-use self::adb::{dial_forward, ensure_reverse, list_adb_devices, usb_poll_loop, Adb};
+use self::adb::{
+    dial_forward, ensure_reverse, list_adb_devices, release_idle_adb, usb_poll_loop, Adb,
+};
 
 use crate::net::state::NetState;
 
@@ -109,7 +111,13 @@ pub async fn usb_open_channel(
     #[cfg(not(target_os = "android"))]
     let (mut stream, forward_port) = {
         let serial = serial.ok_or_else(|| "serial is required".to_string())?;
-        dial_forward(&ns, &serial).await?
+        match dial_forward(&ns, &serial).await {
+            Ok(tunnel) => tunnel,
+            Err(e) => {
+                release_idle(&ns);
+                return Err(e);
+            }
+        }
     };
     #[cfg(target_os = "android")]
     let (mut stream, forward_port) = {
@@ -122,6 +130,7 @@ pub async fn usb_open_channel(
         if let Some(port) = forward_port {
             remove_forward(&ns, port);
         }
+        release_idle(&ns);
         return Err(e);
     }
 
@@ -215,6 +224,7 @@ pub async fn usb_listen_start(
     #[cfg(not(target_os = "android"))]
     if let Err(e) = ensure_reverse(&ns) {
         drop(listener);
+        release_idle(&ns);
         return Err(e);
     }
 
@@ -292,6 +302,14 @@ pub async fn send(
     frame.push(if text { KIND_TEXT } else { 0 });
     frame.extend_from_slice(&data);
     write.write_all(&frame).await.map_err(|e| e.to_string())
+}
+
+/// Drop the adb connections when all channels are useless.
+fn release_idle(ns: &Arc<NetState>) {
+    #[cfg(target_os = "android")]
+    let _ = ns;
+    #[cfg(not(target_os = "android"))]
+    release_idle_adb(ns);
 }
 
 /// Remove the forward tunnel of `port`.
@@ -454,4 +472,6 @@ async fn read_loop(
             json!({ "channel_id": channel_id, "reason": reason }),
         );
     }
+
+    release_idle(&ns);
 }

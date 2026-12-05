@@ -188,3 +188,21 @@ pub async fn usb_poll_loop(ns: Arc<NetState>) {
         }
     }
 }
+
+/// Drop the adb connections when nothing not listening and no channel left.
+///
+/// Dropping releases the USB interface claim and every forward of the device.
+/// See https://github.com/ukitouch/ukitouch/issues/12
+/// TODO: add a test against this
+pub(crate) fn release_idle_adb(ns: &Arc<NetState>) {
+    let idle = {
+        let Ok(mut usb) = ns.usb.lock() else {
+            return;
+        };
+        if usb.listener_handle.is_some() || !usb.channels.is_empty() {
+            return;
+        }
+        std::mem::take(&mut usb.devices)
+    };
+    drop(idle);
+}
