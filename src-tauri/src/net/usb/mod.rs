@@ -1,5 +1,6 @@
 #[cfg(not(target_os = "android"))]
 mod adb;
+pub mod probe;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,20 +13,40 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
-use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
+use tokio::{
+    net::TcpListener,
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
 
 #[cfg(not(target_os = "android"))]
-use self::adb::{dial_forward, ensure_reverse, list_adb_devices, usb_poll_loop, Adb};
+use self::adb::{
+    dial_forward, ensure_reverse, list_adb_devices, release_idle_adb, usb_poll_loop, Adb,
+};
 
 use crate::net::state::NetState;
 
 const REVERSE_PORT: u16 = 21700;
 const FORWARD_PORT: u16 = 21701;
 
-/// A text message kind byte in the channel framing, see [`read_frame`].
+/// Kind byte of a binary message.
+const KIND_BINARY: u8 = 0;
+/// Kind byte of a text message.
 const KIND_TEXT: u8 = 1;
+/// Kind byte of an RTT probe, see [`probe`].
+const KIND_RTT: u8 = 2;
+
+/// One `[len][kind][payload]` wire frame.
+fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut v = (payload.len() as u32).to_le_bytes().to_vec();
+    v.push(kind);
+    v.extend_from_slice(payload);
+    v
+}
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 pub struct UsbState {
     /// serial -> adb connection
@@ -59,6 +80,8 @@ struct UsbChannel {
     write: tokio::sync::Mutex<OwnedWriteHalf>,
     /// Host port of this channel's forward tunnel, removed on close.
     forward_port: Option<u16>,
+    /// An RTT probe.
+    probe: std::sync::Mutex<probe::State>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -103,7 +126,13 @@ pub async fn usb_open_channel(
     #[cfg(not(target_os = "android"))]
     let (mut stream, forward_port) = {
         let serial = serial.ok_or_else(|| "serial is required".to_string())?;
-        dial_forward(&ns, &serial).await?
+        match dial_forward(&ns, &serial).await {
+            Ok(tunnel) => tunnel,
+            Err(e) => {
+                release_idle(&ns);
+                return Err(e);
+            }
+        }
     };
     #[cfg(target_os = "android")]
     let (mut stream, forward_port) = {
@@ -116,6 +145,7 @@ pub async fn usb_open_channel(
         if let Some(port) = forward_port {
             remove_forward(&ns, port);
         }
+        release_idle(&ns);
         return Err(e);
     }
 
@@ -130,6 +160,7 @@ pub async fn usb_open_channel(
     let ch = Arc::new(UsbChannel {
         write: tokio::sync::Mutex::new(write),
         forward_port,
+        probe: std::sync::Mutex::new(probe::State::default()),
     });
     ns.usb
         .lock()
@@ -138,7 +169,15 @@ pub async fn usb_open_channel(
         .insert(channel_id, ch);
 
     let app = ns.app.clone();
-    tokio::spawn(read_loop(app, ns.clone(), channel_id, read, forward_port));
+    tokio::spawn(read_loop(
+        app,
+        ns.clone(),
+        channel_id,
+        read,
+        forward_port,
+        "peer closed",
+    ));
+    tokio::spawn(probe::run(ns.clone(), channel_id));
 
     Ok(channel_id)
 }
@@ -159,9 +198,10 @@ pub async fn usb_close_channel(
         remove_forward(&ns, port);
     }
     let _ = ch.write.lock().await.shutdown().await;
-    let _ = ns
-        .app
-        .emit("usb-channel-close", json!({ "channel_id": channel_id }));
+    let _ = ns.app.emit(
+        "usb-channel-close",
+        json!({ "channel_id": channel_id, "reason": "user closed" }),
+    );
     Ok(())
 }
 
@@ -183,8 +223,7 @@ pub async fn usb_listen_start(
     {
         let usb = ns.usb.lock().map_err(|e| e.to_string())?;
         if usb.listener_handle.is_some() {
-            // TODO: restart listener
-            return Err("Already listening".to_string());
+            return Ok(());
         }
     }
 
@@ -202,6 +241,7 @@ pub async fn usb_listen_start(
     #[cfg(not(target_os = "android"))]
     if let Err(e) = ensure_reverse(&ns) {
         drop(listener);
+        release_idle(&ns);
         return Err(e);
     }
 
@@ -275,10 +315,18 @@ pub async fn send(
             .ok_or("channel not found".to_string())?
     };
     let mut write = ch.write.lock().await;
-    let mut frame = (data.len() as u32).to_le_bytes().to_vec();
-    frame.push(if text { KIND_TEXT } else { 0 });
-    frame.extend_from_slice(&data);
-    write.write_all(&frame).await.map_err(|e| e.to_string())
+    write
+        .write_all(&frame(if text { KIND_TEXT } else { KIND_BINARY }, &data))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Drop the adb connections when all channels are useless.
+fn release_idle(ns: &Arc<NetState>) {
+    #[cfg(target_os = "android")]
+    let _ = ns;
+    #[cfg(not(target_os = "android"))]
+    release_idle_adb(ns);
 }
 
 /// Remove the forward tunnel of `port`.
@@ -313,8 +361,8 @@ async fn usb_listen_loop(app: AppHandle, ns: Arc<NetState>, listener: TcpListene
                 tokio::spawn(handle_accept(app, ns.clone(), stream));
             }
             Err(e) => {
-                eprintln!("[listen] Accept failed: {}", e);
-                break;
+                eprintln!("[usb] accept failed: {e}");
+                sleep(ACCEPT_RETRY_DELAY).await;
             }
         }
     }
@@ -340,6 +388,7 @@ async fn handle_accept(app: AppHandle, ns: Arc<NetState>, mut stream: TcpStream)
     let ch = Arc::new(UsbChannel {
         write: tokio::sync::Mutex::new(write),
         forward_port: None,
+        probe: std::sync::Mutex::new(probe::State::default()),
     });
     ns.usb.lock().unwrap().channels.insert(channel_id, ch);
 
@@ -347,7 +396,8 @@ async fn handle_accept(app: AppHandle, ns: Arc<NetState>, mut stream: TcpStream)
         "usb-channel-open",
         json!({ "channel_id": channel_id, "label": label }),
     );
-    read_loop(app, ns, channel_id, read, None).await;
+    tokio::spawn(probe::run(ns.clone(), channel_id));
+    read_loop(app, ns, channel_id, read, None, "peer closed").await;
 }
 
 /// Send `{label}\n`, wait for the peer's `\n` ack.
@@ -385,7 +435,7 @@ async fn read_label(stream: &mut TcpStream) -> Result<String, String> {
 /// Read one `[len][kind][payload]` frame.
 ///
 /// Returns `None` when the peer closed cleanly or the framing broke.
-async fn read_frame<R: AsyncRead + Unpin>(read: &mut R) -> Option<(bool, Vec<u8>)> {
+async fn read_frame<R: AsyncRead + Unpin>(read: &mut R) -> Option<(u8, Vec<u8>)> {
     let mut head = [0u8; 5];
     match read.read_exact(&mut head).await {
         Ok(_) => {}
@@ -403,21 +453,28 @@ async fn read_frame<R: AsyncRead + Unpin>(read: &mut R) -> Option<(bool, Vec<u8>
         return None;
     }
 
-    Some((head[4] == KIND_TEXT, payload))
+    Some((head[4], payload))
 }
 
 /// Loop that emit `usb-channel-data` per message, emit `usb-channel-close` on EOF.
+///
+/// `reason` is reported when the stream ends.
 async fn read_loop(
     app: AppHandle,
     ns: Arc<NetState>,
     channel_id: u64,
     mut read: OwnedReadHalf,
     forward_port: Option<u16>,
+    reason: &str,
 ) {
-    while let Some((text, payload)) = read_frame(&mut read).await {
+    while let Some((kind, payload)) = read_frame(&mut read).await {
+        if kind == KIND_RTT {
+            probe::handle(&ns, channel_id, &payload).await;
+            continue;
+        }
         let _ = app.emit(
             "usb-channel-data",
-            json!({ "channel_id": channel_id, "data": B64.encode(&payload), "text": text }),
+            json!({ "channel_id": channel_id, "data": B64.encode(&payload), "text": kind == KIND_TEXT }),
         );
     }
 
@@ -433,6 +490,11 @@ async fn read_loop(
         .remove(&channel_id)
         .is_some();
     if closed {
-        let _ = app.emit("usb-channel-close", json!({ "channel_id": channel_id }));
+        let _ = app.emit(
+            "usb-channel-close",
+            json!({ "channel_id": channel_id, "reason": reason }),
+        );
     }
+
+    release_idle(&ns);
 }

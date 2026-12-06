@@ -1,13 +1,13 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::BytesMut;
 use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::Emitter;
-use webrtc::data_channel::data_channel_message::DataChannelMessage;
-use webrtc::data_channel::RTCDataChannel;
+use webrtc::data_channel::{DataChannel, DataChannelEvent};
+use webrtc::peer_connection::{RTCStatsReportEntry, StatsSelector};
 
 use super::peer;
 use crate::net::state::NetState;
@@ -20,7 +20,9 @@ const INBOUND_CAP: usize = 4 * 1024 * 1024;
 
 /// A data channel with send buffering until it opens.
 pub struct ChannelHandle {
-    pub dc: Arc<RTCDataChannel>,
+    /// The other end of this channel.
+    pub target: String,
+    pub dc: Arc<dyn DataChannel>,
     pub open: std::sync::atomic::AtomicBool,
     /// Pending (bytes, text) sends queued before the channel opened.
     pub buffer: Mutex<Vec<(Vec<u8>, bool)>>,
@@ -39,8 +41,9 @@ pub struct Inbound {
 }
 
 impl ChannelHandle {
-    pub fn new(dc: Arc<RTCDataChannel>) -> Self {
+    pub fn new(target: &str, dc: Arc<dyn DataChannel>) -> Self {
         Self {
+            target: target.to_string(),
             dc,
             open: std::sync::atomic::AtomicBool::new(false),
             buffer: Mutex::new(Vec::new()),
@@ -121,13 +124,13 @@ pub async fn send(
 }
 
 async fn send_now(handle: &ChannelHandle, data: Vec<u8>, text: bool) -> Result<(), String> {
-    let res: Result<usize, webrtc::Error> = if text {
+    let res = if text {
         handle
             .dc
             .send_text(String::from_utf8_lossy(&data).as_ref())
             .await
     } else {
-        handle.dc.send(&Bytes::from(data)).await
+        handle.dc.send(BytesMut::from(data.as_slice())).await
     };
     res.map(|_| ()).map_err(|e| e.to_string())
 }
@@ -138,35 +141,30 @@ pub async fn open_channel(
     target: String,
     label: String,
 ) -> Result<u64, String> {
-    let peer = state
-        .webrtc
-        .lock()
-        .unwrap()
-        .peers
-        .get(&target)
-        .cloned()
-        .ok_or_else(|| format!("no connection to {target}"))?;
-    let dc: Arc<RTCDataChannel> = peer
-        .pc
-        .create_data_channel(&label, None)
-        .await
-        .map_err(|e| {
-            peer::remove_peer(state, &target);
-            e.to_string()
-        })?;
-    let handle = Arc::new(ChannelHandle::new(dc));
+    let peer = peer::get_peer(state, target.clone()).await?;
+    let dc: Arc<dyn DataChannel> =
+        peer.pc
+            .create_data_channel(&label, None)
+            .await
+            .map_err(|e| {
+                peer::remove_peer(state, &target, "create data channel failed");
+                e.to_string()
+            })?;
+    let handle = Arc::new(ChannelHandle::new(&target, dc));
 
     let channel_id = {
         let mut w = state.webrtc.lock().unwrap();
         let id = w.next_channel_id;
         w.next_channel_id += 1;
+        w.channels.lock().unwrap().insert(id, handle.clone());
         id
     };
-    peer.channels
-        .lock()
-        .unwrap()
-        .insert(channel_id, handle.clone());
-    wire_channel(state.clone(), channel_id, handle.clone());
+    wire_channel(
+        state.clone(),
+        channel_id,
+        handle.clone(),
+        "data channel closed",
+    );
 
     // error handling
     let mut aborted = peer.cancelled.subscribe();
@@ -175,20 +173,43 @@ pub async fn open_channel(
             _ = handle.opened.notified() => {}
             _ = aborted.changed() => {}
             _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                peer::remove_peer(state, &target);
+                let conn = peer.conn.lock().unwrap().clone();
+                eprintln!(
+                    "[webrtc] channel open timed out: target={} pc_state={:?} ice={:?} has_remote_desc={}",
+                    target,
+                    conn.pc,
+                    conn.ice,
+                    peer.pc.remote_description().await.is_some(),
+                );
+                peer::remove_peer(state, &target, "channel open timed out");
+                drop_entry(state, channel_id);
                 return Err("channel open timed out".into());
             }
         }
     }
     if !handle.open.load(std::sync::atomic::Ordering::SeqCst) {
-        peer::remove_peer(state, &target);
         let reason = aborted
             .borrow()
             .clone()
             .unwrap_or_else(|| "connect cancelled".into());
+        peer::remove_peer(state, &target, &reason);
+        drop_entry(state, channel_id);
         return Err(reason);
     }
     Ok(channel_id)
+}
+
+/// Remove a channel from the registry without events, for dials that never
+/// completed.
+fn drop_entry(state: &Arc<NetState>, channel_id: u64) {
+    state
+        .webrtc
+        .lock()
+        .unwrap()
+        .channels
+        .lock()
+        .unwrap()
+        .remove(&channel_id);
 }
 
 /// Close a single channel on a peer.
@@ -203,101 +224,192 @@ pub async fn close_channel(state: &Arc<NetState>, channel_id: u64) -> Result<(),
 pub async fn register_incoming(
     state: Arc<NetState>,
     target: String,
-    dc: Arc<RTCDataChannel>,
-) -> Result<(), String> {
-    let (channel_id, handle) = {
-        let peer = {
-            let w = state.webrtc.lock().unwrap();
-            w.peers.get(&target).cloned().ok_or("no peer for target")?
-        };
-        let label = dc.label().to_string();
-        let handle = Arc::new(ChannelHandle::new(dc));
-        let channel_id = {
-            let mut w = state.webrtc.lock().unwrap();
-            let id = w.next_channel_id;
-            w.next_channel_id += 1;
-            id
-        };
-        peer.channels
-            .lock()
-            .unwrap()
-            .insert(channel_id, handle.clone());
-        let _ = state.app.emit(
-            "channel-open",
-            json!({ "channel_id": channel_id, "label": label, "target": target }),
-        );
-        (channel_id, handle)
+    dc: Arc<dyn DataChannel>,
+) -> Result<u64, String> {
+    {
+        let w = state.webrtc.lock().unwrap();
+        if !w.peers.contains_key(&target) {
+            return Err("no peer for target".into());
+        }
+    }
+    let label = dc.label().await.unwrap_or_default();
+    let handle = Arc::new(ChannelHandle::new(&target, dc));
+    let channel_id = {
+        let mut w = state.webrtc.lock().unwrap();
+        let id = w.next_channel_id;
+        w.next_channel_id += 1;
+        w.channels.lock().unwrap().insert(id, handle.clone());
+        id
     };
-    wire_channel(state, channel_id, handle);
-    Ok(())
+    let _ = state.app.emit(
+        "channel-open",
+        json!({ "channel_id": channel_id, "label": label, "target": target }),
+    );
+    wire_channel(state, channel_id, handle, "data channel closed");
+    Ok(channel_id)
 }
 
-/// Wire a channel's data events (open/close/message) to the frontend.
-pub fn wire_channel(state: Arc<NetState>, channel_id: u64, handle: Arc<ChannelHandle>) {
-    // on open
-    let h = handle.clone();
-    let app = state.app.clone();
-    handle.dc.on_open(Box::new(move || {
-        let handle = h.clone();
-        let app = app.clone();
-        Box::pin(async move {
-            handle.open.store(true, Ordering::SeqCst);
-            let _ = app.emit("channel-ready", json!({ "channel_id": channel_id }));
-            let queued: Vec<_> = handle.buffer.lock().unwrap().drain(..).collect();
-            for (data, text) in queued {
-                let _ = send_now(&handle, data, text).await;
-            }
-            handle.opened.notify_one();
-        })
-    }));
-
-    // on message
-    let h = handle.clone();
-    handle
-        .dc
-        .on_message(Box::new(move |msg: DataChannelMessage| {
-            let handle = h.clone();
-            Box::pin(async move {
-                push_inbound(&handle, &msg.data, msg.is_string);
-            })
-        }));
-
-    // on close
+/// Drain a channel's event stream and wire it to the frontend.
+pub fn wire_channel(
+    state: Arc<NetState>,
+    channel_id: u64,
+    handle: Arc<ChannelHandle>,
+    close_reason: &str,
+) {
     let net = state.clone();
-    handle.dc.on_close(Box::new(move || {
-        let net = net.clone();
-        Box::pin(async move {
-            let _ = net
-                .app
-                .emit("channel-close", json!({ "channel_id": channel_id }));
-            let _ = remove_channel(&net, channel_id);
-        })
-    }));
+    let reason = close_reason.to_string();
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = handle.dc.poll().await {
+            match event {
+                DataChannelEvent::OnOpen => {
+                    handle.open.store(true, Ordering::SeqCst);
+                    let _ = net
+                        .app
+                        .emit("channel-ready", json!({ "channel_id": channel_id }));
+                    let queued: Vec<_> = handle.buffer.lock().unwrap().drain(..).collect();
+                    for (data, text) in queued {
+                        let _ = send_now(&handle, data, text).await;
+                    }
+                    handle.opened.notify_one();
+                }
+                DataChannelEvent::OnMessage(msg) => {
+                    push_inbound(&handle, &msg.data, msg.is_string);
+                }
+                DataChannelEvent::OnClose | DataChannelEvent::OnError => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        let _ = net.app.emit(
+            "channel-close",
+            json!({ "channel_id": channel_id, "reason": reason }),
+        );
+        let _ = remove_channel(&net, channel_id);
+    });
+}
+
+/// Round-trip time measured for the peer connection carrying `channel_id`,
+///
+/// `None` until ICE has measured the selected pair.
+pub async fn rtt(state: &Arc<NetState>, channel_id: u64) -> Result<Option<f64>, String> {
+    let target = find_channel(state, channel_id)?.target.clone();
+    let pc = state
+        .webrtc
+        .lock()
+        .unwrap()
+        .peers
+        .get(&target)
+        .map(|p| p.pc.clone());
+    let Some(pc) = pc else { return Ok(None) };
+
+    let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+    let rtt = report.iter().find_map(|entry| match entry {
+        RTCStatsReportEntry::IceCandidatePair(pair) if pair.nominated => {
+            Some(pair.current_round_trip_time * 1000.0)
+        }
+        _ => None,
+    });
+    Ok(rtt)
 }
 
 /// Find a channel by id.
 fn find_channel(state: &Arc<NetState>, channel_id: u64) -> Result<Arc<ChannelHandle>, String> {
     let w = state.webrtc.lock().unwrap();
-    for peer in w.peers.values() {
-        if let Some(handle) = peer.channels.lock().unwrap().get(&channel_id) {
-            return Ok(handle.clone());
-        }
+    let handle = w.channels.lock().unwrap().get(&channel_id).cloned();
+    drop(w);
+    handle.ok_or_else(|| "channel not found".to_string())
+}
+
+/// Emit `channel-close` and drop every channel registered under `target`,
+/// used when the whole peer goes away.
+pub(crate) async fn close_channels_in_target(state: &Arc<NetState>, target: &str, reason: &str) {
+    let channels: Vec<(u64, Arc<ChannelHandle>)> = state
+        .webrtc
+        .lock()
+        .unwrap()
+        .channels
+        .lock()
+        .unwrap()
+        .extract_if(|_, c| c.target == target)
+        .map(|(id, c)| (id, c))
+        .collect();
+    let app = state.app.clone();
+    let reason = reason.to_string();
+    for (channel_id, handle) in channels {
+        let _ = app.emit(
+            "channel-close",
+            json!({ "channel_id": channel_id, "reason": reason }),
+        );
+        let _ = handle.dc.close().await;
     }
-    Err("channel not found".into())
 }
 
 /// Remove a channel by id, dropping its peer if it was the last one.
 fn remove_channel(state: &Arc<NetState>, channel_id: u64) -> Result<Arc<ChannelHandle>, String> {
-    let mut w = state.webrtc.lock().unwrap();
-    let peer = w
-        .peers
-        .values()
-        .find(|p| p.channels.lock().unwrap().contains_key(&channel_id))
-        .cloned()
-        .ok_or("channel not found")?;
-    let handle = peer.channels.lock().unwrap().remove(&channel_id).unwrap();
-    if peer.channels.lock().unwrap().is_empty() {
-        w.peers.retain(|_, p| !Arc::ptr_eq(p, &peer));
+    let handle = {
+        let w = state.webrtc.lock().unwrap();
+        let removed = w.channels.lock().unwrap().remove(&channel_id);
+        removed.ok_or_else(|| "channel not found".to_string())?
+    };
+    // tear this peer down if no channels left
+    let empty = {
+        let w = state.webrtc.lock().unwrap();
+        w.peers.contains_key(&handle.target)
+            && !w
+                .channels
+                .lock()
+                .unwrap()
+                .values()
+                .any(|c| c.target == handle.target)
+    };
+    if empty {
+        peer::remove_peer(state, &handle.target, "last channel closed");
     }
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::test_util::{app, net_state};
+
+    fn channels_of(state: &Arc<NetState>, target: &str) -> usize {
+        state
+            .webrtc
+            .lock()
+            .unwrap()
+            .channels
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| c.target == target)
+            .count()
+    }
+
+    /// A teardown from an older attempt dropped the peer, the following dial should re-create it
+    /// instead of trusting it is right here.
+    /// See https://github.com/ukitouch/ukitouch/issues/13
+    #[test]
+    fn open_channel_ensures_the_peer() {
+        tauri::async_runtime::block_on(async {
+            let state = net_state();
+            let target = "1234567890";
+            let statuses: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen = statuses.clone();
+            tauri::Listener::listen(app(), "peer-status", move |e| {
+                seen.lock().unwrap().push(e.payload().to_string());
+            });
+
+            assert!(state.webrtc.lock().unwrap().peers.is_empty());
+            let _ = open_channel(&state, target.to_string(), "label".into()).await;
+
+            assert!(
+                statuses.lock().unwrap().iter().any(|s| s.contains(target)),
+                "the dial failed without creating a connection to `{target}`"
+            );
+            assert_eq!(channels_of(&state, target), 0);
+        });
+    }
 }

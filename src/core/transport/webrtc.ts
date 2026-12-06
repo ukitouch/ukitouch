@@ -2,6 +2,7 @@ import { Channel as IpcChannel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { deviceUuid, genTempId } from "../identity";
 import type { Channel, ChannelReadyState } from ".";
+import { ensurePeerListeners, trackChannel, untrackChannel, beginDial, endDial, dialTarget } from "./peers";
 import { createStore } from "../utils/store";
 import { toDisposable, type Disposable } from "../types";
 import { showToast } from "../../api";
@@ -173,6 +174,7 @@ const signaling = createSignaling("primary");
 /** Set ICE servers and connect the permanent signaling connection. */
 export async function startSignaling(): Promise<void> {
   await invoke("net_configure", { iceServers: serverConfig.iceServers });
+  await ensurePeerListeners();
   await ensureChannelListeners();
   signaling.onNotice((m) => console.warn("[sig]", m));
   signaling.onError((e) => console.warn("[sig]", e));
@@ -338,6 +340,7 @@ interface ChannelReadyEvent {
 }
 interface ChannelCloseEvent {
   channel_id: number;
+  reason: string;
 }
 
 let listenersReady: Promise<void> | null = null;
@@ -348,8 +351,9 @@ function ensureChannelListeners(): Promise<void> {
   if (listenersReady) return listenersReady;
   listenersReady = Promise.all([
     listen<ChannelOpenEvent>("channel-open", (e) => {
-      const ch = new WebRtcChannel(e.payload.channel_id, e.payload.label);
+      const ch = new WebRtcChannel(e.payload.channel_id, e.payload.label, e.payload.target);
       channels.set(ch.channelId, ch);
+      trackChannel(ch.peerId, ch.channelId, e.payload.label);
       // Route by label (the dialing extension's id), unmatched labels stay inert.
       incomingHandlers.get(e.payload.label)?.forEach((h) => h(ch));
     }),
@@ -360,7 +364,8 @@ function ensureChannelListeners(): Promise<void> {
       const ch = channels.get(e.payload.channel_id);
       if (ch) {
         channels.delete(e.payload.channel_id);
-        ch.handleClose();
+        untrackChannel(e.payload.channel_id);
+        ch.handleClose(e.payload.reason);
       }
     }),
   ]).then(() => { });
@@ -380,6 +385,8 @@ function toBytes(
 class WebRtcChannel implements Channel {
   readonly label: string;
   readonly channelId: number;
+  /** The uuid of the peer connection carrying this channel. */
+  readonly peerId: string;
   readyState: ChannelReadyState = "connecting";
   bufferedAmount: number = 0;
   onmessage: ((ev: MessageEvent) => void) | null = null;
@@ -393,9 +400,10 @@ class WebRtcChannel implements Channel {
   /** Pipes bridged into this channel, to unbind when it closes. */
   private pipes = new Set<number>();
 
-  constructor(channelId: number, label: string) {
+  constructor(channelId: number, label: string, peerId: string) {
     this.channelId = channelId;
     this.label = label;
+    this.peerId = peerId;
     this.ipc.onmessage = (data) => this.deliver(data);
     void invoke("webrtc_bind", {
       channelId,
@@ -429,6 +437,12 @@ class WebRtcChannel implements Channel {
       channelId: this.channelId,
     }).catch((e) => console.error("[webrtc] close failed", e));
     this.readyState = "closed";
+  }
+
+  getRtt(): Promise<number | null> {
+    return invoke<number | null>("channel_rtt", {
+      channel: { kind: "webrtc", channelId: this.channelId },
+    });
   }
 
   async bindPipe(addr: string): Promise<Disposable> {
@@ -470,10 +484,15 @@ class WebRtcChannel implements Channel {
     this.onopen?.(new Event("open"));
   }
 
-  handleClose(): void {
+  /** Close the channel on the given transport-side reason. */
+  handleClose(reason: string) {
     this.unbindPipes();
     this.readyState = "closed";
-    this.onclose?.(new Event("close"));
+    this.onclose?.(
+      new CustomEvent("close", {
+        detail: { reason },
+      })
+    );
   }
 }
 
@@ -483,30 +502,27 @@ export async function openChannel(
   label: string
 ): Promise<Channel> {
   await ensureChannelListeners();
+  await ensurePeerListeners();
   const uuid = await resolveTarget(target);
-  connectingUuid = uuid;
+  beginDial(label, uuid);
   try {
     await invoke("webrtc_connect", { target: uuid });
     const channelId = await invoke<number>("webrtc_open_channel", { target: uuid, label });
-    const ch = new WebRtcChannel(channelId, label);
+    const ch = new WebRtcChannel(channelId, label, uuid);
     channels.set(channelId, ch);
-    connectingUuid = null;
+    trackChannel(uuid, channelId, label);
     return ch;
-  } catch (e) {
-    connectingUuid = null;
-    throw e;
+  } finally {
+    endDial(label);
   }
 }
 
-let connectingUuid: string | null = null;
-
 /**
- * Abort the in-progress connection (if any) at the network level: tears down
- * the PeerConnection in Rust and asks the remote to abort too.
+ * Abort `extId`'s in-progress connection (if any) at the network level.
  */
-export async function cancelConnection(): Promise<void> {
-  const uuid = connectingUuid;
-  connectingUuid = null;
+export async function cancelConnection(extId: string): Promise<void> {
+  const uuid = dialTarget(extId);
+  endDial(extId);
   if (!uuid) return;
   try {
     await invoke("webrtc_cancel", { target: uuid });

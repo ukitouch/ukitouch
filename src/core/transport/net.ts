@@ -3,6 +3,12 @@ import { deviceStore } from "../devices";
 import { getHostInfo } from "../hostinfo";
 import { onChannel, openChannel, cancelConnection } from "./webrtc";
 import { onUsbChannel, openUsbChannel } from "./usb";
+import {
+  ensurePeerListeners,
+  getPeerStatus,
+  listPeerStatus,
+  subscribePeers,
+} from "./peers";
 import { deviceUuid } from "../identity";
 import type { CoreProtocol } from "../db";
 import type { Channel, OpenSpec } from ".";
@@ -123,8 +129,15 @@ export function makeContext(extId: string): NetContext {
       }
       return channel.bindPipe(addr);
     },
-    cancelOpenChannel: () => cancelConnection(),
+    cancelOpenChannel: () => cancelConnection(extId),
     getKnownDevices: () => deviceStore.getSnapshot().devices,
+    getPeerStatus: (target) => getPeerStatus(target, extId),
+    onPeerStatus: (handler) => {
+      void ensurePeerListeners();
+      handler(listPeerStatus(extId));
+      const unsub = subscribePeers(() => handler(listPeerStatus(extId)));
+      return toDisposable(unsub);
+    },
     onDeviceSeen: (handler) => {
       // First callback waits for the store to finish loading
       void deviceStore.init().then(() => {

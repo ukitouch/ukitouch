@@ -25,6 +25,12 @@ export interface Channel {
    * @returns A `Disposable` that unbinds the pipe.
    */
   bindPipe?(addr: string): Promise<Disposable>;
+  /**
+   * Round-trip time measured for this this channel.
+   *
+   * @returns Milliseconds, or null when it cannot be measured.
+   */
+  getRtt(): Promise<number | null>;
 }
 
 export type ChannelReadyState = "connecting" | "open" | "closed";

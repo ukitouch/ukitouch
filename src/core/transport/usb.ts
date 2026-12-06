@@ -35,6 +35,7 @@ interface UsbChannelDataEvent {
 }
 interface UsbChannelCloseEvent {
   channel_id: number;
+  reason: string;
 }
 
 let listenersReady: Promise<void> | null = null;
@@ -61,7 +62,7 @@ function ensureListeners(): Promise<void> {
       const ch = channels.get(e.payload.channel_id);
       if (ch) {
         channels.delete(e.payload.channel_id);
-        ch.handleClose();
+        ch.handleClose(e.payload.reason);
       }
     }),
   ]).then(() => { });
@@ -114,6 +115,12 @@ class UsbChannel implements Channel {
     this.readyState = "closed";
   }
 
+  getRtt(): Promise<number | null> {
+    return invoke<number | null>("channel_rtt", {
+      channel: { kind: "usb", channelId: this.channelId },
+    });
+  }
+
   async bindPipe(addr: string): Promise<Disposable> {
     const { id } = await invoke<{ id: number }>("pipe_bind", {
       target: { kind: "usb", channelId: this.channelId },
@@ -151,10 +158,15 @@ class UsbChannel implements Channel {
     );
   }
 
-  handleClose(): void {
+  /** Close the channel on the given transport-side reason. */
+  handleClose(reason: string) {
     this.unbindPipes();
     this.readyState = "closed";
-    this.onclose?.(new Event("close"));
+    this.onclose?.(
+      new CustomEvent("close", {
+        detail: { reason },
+      })
+    );
   }
 }
 

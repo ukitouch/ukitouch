@@ -51,12 +51,12 @@ function bindChannel(ch: Channel, peerLabel: string): void {
     }
   };
 
-  ch.onclose = () => {
+  ch.onclose = (e) => {
     if (channel === ch) {
       channel = null;
       pingStore.set({ connection: { status: "idle" } });
     }
-    log("channel closed");
+    log(`channel closed: ${(e as CustomEvent).detail?.reason ?? "<no detail>"}`);
   };
 
   ch.onerror = () => log("send error");
@@ -68,6 +68,21 @@ export function initPing(ctx: NetContext): void {
 
   pingStore.set({ devices: ctx.getKnownDevices() });
   ctx.onDeviceSeen((devices) => pingStore.set({ devices }));
+
+  // Log every peer status change.
+  let lastStates = new Map<string, string>();
+  ctx.onPeerStatus((peers) => {
+    const next = new Map(
+      peers.map((p) => [p.id, `${p.state} (pc=${p.pc} ice=${p.ice})`])
+    );
+    for (const [target, desc] of next) {
+      if (lastStates.get(target) !== desc) log(`peer ${target} -> ${desc}`);
+    }
+    for (const target of lastStates.keys()) {
+      if (!next.has(target)) log(`peer ${target} -> gone`);
+    }
+    lastStates = next;
+  });
 
   // A remote peer opening a "ping" channel lands here.
   ctx.onChannel((ch) => {
@@ -157,6 +172,14 @@ export function sendPing(): void {
   lastPingAt = Date.now();
   channel.send("ping");
   log("ping");
+}
+
+export function measureRtt(): void {
+  if (!channel) return;
+  channel.getRtt().then(
+    (ms) => log(ms === null ? "rtt null" : `rtt ${ms.toFixed(1)}ms`),
+    (e) => log(`rtt failed: ${String(e)}`),
+  );
 }
 
 function log(line: string): void {

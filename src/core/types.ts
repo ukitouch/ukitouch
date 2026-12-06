@@ -1,4 +1,5 @@
 import type { Channel, OpenSpec } from "./transport";
+import type { PeerStatus } from "./transport/peers";
 import type { DeviceRecord } from "./db/types";
 
 /** A handle that can be released to free a subscription or listener. */
@@ -84,4 +85,18 @@ export interface NetContext {
    * @returns A `Disposable` that unsubscribes the handler.
    */
   onDeviceSeen(handler: (devices: DeviceRecord[]) => void): Disposable;
+  /**
+   * Read one peer connection's current state.
+   *
+   * @param target - The peer's uuid.
+   * @returns The peer's status, or null when no connection entry exists for it.
+   */
+  getPeerStatus(target: string): PeerStatus | null;
+  /**
+   * Subscribe to the peer connection status.
+   *
+   * @param handler - Receives the status of every peer with a live entry.
+   * @returns A `Disposable` that unsubscribes the handler.
+   */
+  onPeerStatus(handler: (peers: PeerStatus[]) => void): Disposable;
 }

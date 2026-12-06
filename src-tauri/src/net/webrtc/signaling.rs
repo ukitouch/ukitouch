@@ -42,9 +42,19 @@ pub enum Status {
     Disconnected,
 }
 
-/// Delay between reconnection attempts.
-/// TODO: for now every 2s makes a retry, further reconnection logic should be stronger
-const RETRY: Duration = Duration::from_secs(2);
+/// First reconnection delay.
+const RETRY_MIN: Duration = Duration::from_secs(5);
+/// Longest reconnection delay.
+const RETRY_MAX: Duration = Duration::from_secs(15);
+
+/// Retry delay before attempt.
+///
+/// We might not need a complicated logic to handle a reconnect
+/// like max attempts then get user to trigger it manually. A bounded
+/// increasing delay is enough
+fn retry_delay(attempt: u32) -> Duration {
+    RETRY_MIN.saturating_mul(attempt).min(RETRY_MAX)
+}
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type WriteHalf = futures_util::stream::SplitSink<Ws, Message>;
@@ -199,6 +209,7 @@ pub fn connect(url: &str, id: String, force: bool) -> (SignalingSender, Signalin
     let id_mgr = id.clone();
     tokio::spawn(async move {
         // One attempt per iteration: connect, register, drain, then retry.
+        let mut attempt: u32 = 0;
         loop {
             if closed_mgr.load(Ordering::SeqCst) {
                 break;
@@ -208,8 +219,11 @@ pub fn connect(url: &str, id: String, force: bool) -> (SignalingSender, Signalin
             // connect
             let (mut write, mut read) = match connect_async(&url).await {
                 Ok((ws, _)) => ws.split(),
-                Err(_) => {
-                    tokio::time::sleep(RETRY).await;
+                Err(e) => {
+                    attempt += 1;
+                    let delay = retry_delay(attempt);
+                    eprintln!("[sig] connect failed: {e}, retry in {delay:?}");
+                    tokio::time::sleep(delay).await;
                     continue;
                 }
             };
@@ -224,7 +238,10 @@ pub fn connect(url: &str, id: String, force: bool) -> (SignalingSender, Signalin
                 .await
                 .is_err()
             {
-                tokio::time::sleep(RETRY).await;
+                attempt += 1;
+                let delay = retry_delay(attempt);
+                eprintln!("[sig] register failed; retry in {delay:?}");
+                tokio::time::sleep(delay).await;
                 continue;
             }
 
@@ -247,7 +264,9 @@ pub fn connect(url: &str, id: String, force: bool) -> (SignalingSender, Signalin
                 break;
             }
 
-            tokio::time::sleep(RETRY).await;
+            attempt = 0;
+            eprintln!("[sig] dropped, retrying...");
+            // loop back and reconnect
         }
     });
 
