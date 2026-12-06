@@ -70,6 +70,9 @@ pub enum Adb {
     Server(ADBServerDevice),
     /// USB direct
     Usb(ADBUSBDevice),
+    /// Test obly.
+    #[cfg(test)]
+    Fake,
 }
 
 impl Adb {
@@ -85,6 +88,8 @@ impl Adb {
         match self {
             Self::Server(d) => d.reverse(remote.to_string(), local.to_string()),
             Self::Usb(d) => d.reverse(remote, local),
+            #[cfg(test)]
+            Self::Fake => Ok(()),
         }
     }
 
@@ -92,6 +97,8 @@ impl Adb {
         match self {
             Self::Server(d) => d.reverse_remove(remote.to_string()),
             Self::Usb(d) => d.reverse_remove(remote),
+            #[cfg(test)]
+            Self::Fake => Ok(()),
         }
     }
 
@@ -99,6 +106,8 @@ impl Adb {
         match self {
             Self::Server(d) => d.forward(local.to_string(), remote.to_string()),
             Self::Usb(d) => d.forward(local, remote),
+            #[cfg(test)]
+            Self::Fake => Ok("tcp:0".to_string()),
         }
     }
 
@@ -106,6 +115,8 @@ impl Adb {
         match self {
             Self::Server(d) => d.forward_remove(local.to_string()),
             Self::Usb(d) => d.forward_remove(local),
+            #[cfg(test)]
+            Self::Fake => Ok(()),
         }
     }
 }
@@ -192,8 +203,6 @@ pub async fn usb_poll_loop(ns: Arc<NetState>) {
 /// Drop the adb connections when nothing not listening and no channel left.
 ///
 /// Dropping releases the USB interface claim and every forward of the device.
-/// See https://github.com/ukitouch/ukitouch/issues/12
-/// TODO: add a test against this
 pub(crate) fn release_idle_adb(ns: &Arc<NetState>) {
     let idle = {
         let Ok(mut usb) = ns.usb.lock() else {

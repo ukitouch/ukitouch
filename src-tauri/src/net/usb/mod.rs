@@ -188,6 +188,10 @@ pub async fn usb_close_channel(
     channel_id: u64,
 ) -> Result<(), String> {
     let ns: Arc<NetState> = state.inner().clone();
+    close_channel_inner(&ns, channel_id).await
+}
+
+async fn close_channel_inner(ns: &Arc<NetState>, channel_id: u64) -> Result<(), String> {
     let ch = {
         let mut usb = ns.usb.lock().map_err(|e| e.to_string())?;
         usb.channels
@@ -195,13 +199,14 @@ pub async fn usb_close_channel(
             .ok_or("channel not found".to_string())?
     };
     if let Some(port) = ch.forward_port {
-        remove_forward(&ns, port);
+        remove_forward(ns, port);
     }
     let _ = ch.write.lock().await.shutdown().await;
     let _ = ns.app.emit(
         "usb-channel-close",
         json!({ "channel_id": channel_id, "reason": "user closed" }),
     );
+    release_idle(ns);
     Ok(())
 }
 
@@ -265,25 +270,32 @@ pub async fn usb_listen_start(
 #[tauri::command]
 pub fn usb_listen_stop(state: State<'_, Arc<NetState>>) -> Result<(), String> {
     let ns: Arc<NetState> = state.inner().clone();
-    let mut usb = ns.usb.lock().map_err(|e| e.to_string())?;
+    usb_listen_stop_inner(&ns)
+}
 
-    if usb.listener_handle.is_none() {
-        return Err("Not listening".to_string());
-    }
+fn usb_listen_stop_inner(ns: &Arc<NetState>) -> Result<(), String> {
+    {
+        let mut usb = ns.usb.lock().map_err(|e| e.to_string())?;
 
-    if let Some(handle) = usb.listener_handle.take() {
-        handle.abort();
-    }
+        if usb.listener_handle.is_none() {
+            return Err("Not listening".to_string());
+        }
 
-    #[cfg(not(target_os = "android"))]
-    if let Some(poll) = usb.poll_handle.take() {
-        poll.abort();
-    }
+        if let Some(handle) = usb.listener_handle.take() {
+            handle.abort();
+        }
 
-    #[cfg(not(target_os = "android"))]
-    for dev in usb.devices.values() {
-        let _ = dev.reverse_remove(&format!("tcp:{}", REVERSE_PORT));
+        #[cfg(not(target_os = "android"))]
+        if let Some(poll) = usb.poll_handle.take() {
+            poll.abort();
+        }
+
+        #[cfg(not(target_os = "android"))]
+        for dev in usb.devices.values() {
+            let _ = dev.reverse_remove(&format!("tcp:{}", REVERSE_PORT));
+        }
     }
+    release_idle(ns);
 
     Ok(())
 }
@@ -497,4 +509,118 @@ async fn read_loop(
     }
 
     release_idle(&ns);
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+    use crate::net::state::NetState;
+    use crate::net::usb::adb::Adb;
+
+    /// A state with one test device in `devices`.
+    fn setup() -> Arc<NetState> {
+        let ns: Arc<NetState> = Arc::new(NetState::new(crate::net::test_util::app().clone()));
+        ns.usb
+            .lock()
+            .unwrap()
+            .devices
+            .insert("TEST-DEV".into(), Adb::Fake);
+        ns
+    }
+
+    /// Whether the state still holds the device.
+    fn adb_held(ns: &Arc<NetState>) -> bool {
+        !ns.usb.lock().unwrap().devices.is_empty()
+    }
+
+    /// Register a channel over an in-process TCP pair.
+    async fn channel(ns: &Arc<NetState>) -> (u64, tokio::net::tcp::OwnedReadHalf, TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (peer, ours) = tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept(),);
+        let peer = peer.unwrap();
+        let (read, write) = ours.unwrap().0.into_split();
+
+        let id = {
+            let mut usb = ns.usb.lock().unwrap();
+            let id = usb.next_channel_id;
+            usb.next_channel_id += 1;
+            id
+        };
+        ns.usb.lock().unwrap().channels.insert(
+            id,
+            Arc::new(UsbChannel {
+                write: tokio::sync::Mutex::new(write),
+                forward_port: None,
+                probe: std::sync::Mutex::new(probe::State::default()),
+            }),
+        );
+        (id, read, peer)
+    }
+
+    /// Mark the listener as up.
+    fn fake_listener(ns: &Arc<NetState>) {
+        ns.usb.lock().unwrap().listener_handle = Some(tokio::spawn(std::future::pending::<()>()));
+    }
+
+    /// A stale adb connection must not be in the map.
+    #[tokio::test]
+    async fn adb_does_not_stale() {
+        /*
+         * peer disconnects: the channel ends, the listener should holds adb
+         *
+         * TODO: this does cause https://github.com/ukitouch/ukitouch/issues/12,
+         * but currently we don't have any idea of what we actually can do but
+         * guard this. Check out the issue for more details.
+         */
+        {
+            let ns = setup();
+            fake_listener(&ns);
+            let (id, read, peer) = channel(&ns).await;
+
+            let loop_task = tokio::spawn(read_loop(
+                crate::net::test_util::app().clone(),
+                ns.clone(),
+                id,
+                read,
+                None,
+                "peer closed",
+            ));
+            drop(peer);
+            loop_task.await.unwrap();
+
+            assert!(ns.usb.lock().unwrap().channels.is_empty());
+            assert!(adb_held(&ns), "adb must stay while the listener is up");
+        }
+
+        // listener stops with a live channel: adb must wait for it
+        {
+            let ns = setup();
+            fake_listener(&ns);
+            let (id, _read, peer) = channel(&ns).await;
+
+            usb_listen_stop_inner(&ns).unwrap();
+            assert_eq!(
+                ns.usb.lock().unwrap().channels.len(),
+                1,
+                "channel must survive"
+            );
+            assert!(adb_held(&ns), "adb must stay while a channel is alive");
+
+            // the channel goes: should be dropped
+            close_channel_inner(&ns, id).await.unwrap();
+            assert!(!adb_held(&ns), "adb must go once the channel is gone");
+            drop(peer);
+        }
+
+        // channel closes with no listener: adb should go immediately
+        {
+            let ns = setup();
+            let (id, _read, peer) = channel(&ns).await;
+
+            close_channel_inner(&ns, id).await.unwrap();
+            assert!(!adb_held(&ns), "adb must go once the channel is gone");
+            drop(peer);
+        }
+    }
 }
