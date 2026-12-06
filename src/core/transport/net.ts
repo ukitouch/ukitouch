@@ -129,13 +129,13 @@ export function makeContext(extId: string): NetContext {
       }
       return channel.bindPipe(addr);
     },
-    cancelOpenChannel: () => cancelConnection(),
+    cancelOpenChannel: () => cancelConnection(extId),
     getKnownDevices: () => deviceStore.getSnapshot().devices,
-    getPeerStatus: (target) => getPeerStatus(target),
+    getPeerStatus: (target) => getPeerStatus(target, extId),
     onPeerStatus: (handler) => {
       void ensurePeerListeners();
-      handler(listPeerStatus());
-      const unsub = subscribePeers(() => handler(listPeerStatus()));
+      handler(listPeerStatus(extId));
+      const unsub = subscribePeers(() => handler(listPeerStatus(extId)));
       return toDisposable(unsub);
     },
     onDeviceSeen: (handler) => {

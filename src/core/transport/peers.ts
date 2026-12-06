@@ -14,8 +14,6 @@ export interface PeerStatus {
   pc: string;
   /** Raw `RTCIceConnectionState`, kept for logs. */
   ice: string;
-  /** Channels currently carried by this peer. */
-  channelIds: number[];
 }
 
 interface PeerStatusEvent {
@@ -40,37 +38,56 @@ function normalize(pc: string): PeerConnState {
 }
 
 const connStates = new Map<string, { pc: string; ice: string }>();
-/** channelId -> peer */
-const peerOfChannel = new Map<number, string>();
+/** channelId -> peer and current extension's id */
+const peerOfChannel = new Map<number, { target: string; extId: string }>();
+/** extId -> the peer it is dialing */
+const dialing = new Map<string, string>();
 const listeners = new Set<() => void>();
-let snapshot: PeerStatus[] = [];
 let listenersReady: Promise<void> | null = null;
 
-/** Get all channels owned by a peer. */
-function channelsOf(target: string): number[] {
-  const ids: number[] = [];
-  for (const [id, owner] of peerOfChannel) {
-    if (owner === target) ids.push(id);
+/** Whether any extension still carries a channel on this peer. */
+function carriesAnyChannel(target: string): boolean {
+  for (const owner of peerOfChannel.values()) {
+    if (owner.target === target) return true;
   }
-  return ids;
+  return false;
+}
+
+/** Whether `extId` carries a channel on `target`. */
+function carriesChannel(target: string, extId: string): boolean {
+  for (const owner of peerOfChannel.values()) {
+    if (owner.target === target && owner.extId === extId) return true;
+  }
+  return false;
+}
+
+/** Whether any extension is dialing this peer. */
+function isDialing(target: string): boolean {
+  for (const dialed of dialing.values()) {
+    if (dialed === target) return true;
+  }
+  return false;
+}
+
+/** The status of `target` for `extId`, or null when it has no stake in it. */
+function viewOf(target: string, extId: string, conn: { pc: string; ice: string }): PeerStatus | null {
+  if (!carriesChannel(target, extId) && dialing.get(extId) !== target) return null;
+  return {
+    id: target,
+    state: normalize(conn.pc),
+    pc: conn.pc,
+    ice: conn.ice,
+  };
 }
 
 /** Publish the current status. */
 function publish(): void {
   for (const [target, conn] of connStates) {
-    // A peer that is gone and carries no channel has nothing left to report.
-    if (normalize(conn.pc) === "offline" && channelsOf(target).length === 0) {
+    // the peer nothing left to report
+    if (normalize(conn.pc) === "offline" && !carriesAnyChannel(target) && !isDialing(target)) {
       connStates.delete(target);
     }
   }
-
-  snapshot = [...connStates].map(([id, conn]) => ({
-    id,
-    state: normalize(conn.pc),
-    pc: conn.pc,
-    ice: conn.ice,
-    channelIds: channelsOf(id),
-  }));
   listeners.forEach((l) => l());
 }
 
@@ -85,8 +102,8 @@ export function ensurePeerListeners(): Promise<void> {
 }
 
 /** Record a channel's owner. */
-export function trackChannel(target: string, channelId: number): void {
-  peerOfChannel.set(channelId, target);
+export function trackChannel(target: string, channelId: number, extId: string): void {
+  peerOfChannel.set(channelId, { target, extId });
   if (!connStates.has(target)) connStates.set(target, { pc: "new", ice: "new" });
   publish();
 }
@@ -96,14 +113,37 @@ export function untrackChannel(channelId: number): void {
   if (peerOfChannel.delete(channelId)) publish();
 }
 
+/** Record that `extId` is dialing `target`. */
+export function beginDial(extId: string, target: string): void {
+  dialing.set(extId, target);
+  publish();
+}
+
+/** The peer `extId` is dialing, or null when it isn't. */
+export function dialTarget(extId: string): string | null {
+  return dialing.get(extId) ?? null;
+}
+
+/** `extId` is no longer dialing. */
+export function endDial(extId: string): void {
+  if (dialing.delete(extId)) publish();
+}
+
 /** The peer connection's current state, or null when there is no entry for it. */
-export function getPeerStatus(target: string): PeerStatus | null {
-  return snapshot.find((p) => p.id === target) ?? null;
+export function getPeerStatus(target: string, extId: string): PeerStatus | null {
+  const conn = connStates.get(target);
+  if (!conn) return null;
+  return viewOf(target, extId, conn);
 }
 
 /** The full peer status list. */
-export function listPeerStatus(): PeerStatus[] {
-  return snapshot;
+export function listPeerStatus(extId: string): PeerStatus[] {
+  const peers: PeerStatus[] = [];
+  for (const [target, conn] of connStates) {
+    const status = viewOf(target, extId, conn);
+    if (status) peers.push(status);
+  }
+  return peers;
 }
 
 /**

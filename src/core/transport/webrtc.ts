@@ -2,7 +2,7 @@ import { Channel as IpcChannel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { deviceUuid, genTempId } from "../identity";
 import type { Channel, ChannelReadyState } from ".";
-import { ensurePeerListeners, trackChannel, untrackChannel } from "./peers";
+import { ensurePeerListeners, trackChannel, untrackChannel, beginDial, endDial, dialTarget } from "./peers";
 import { createStore } from "../utils/store";
 import { toDisposable, type Disposable } from "../types";
 import { showToast } from "../../api";
@@ -353,7 +353,7 @@ function ensureChannelListeners(): Promise<void> {
     listen<ChannelOpenEvent>("channel-open", (e) => {
       const ch = new WebRtcChannel(e.payload.channel_id, e.payload.label, e.payload.target);
       channels.set(ch.channelId, ch);
-      trackChannel(ch.peerId, ch.channelId);
+      trackChannel(ch.peerId, ch.channelId, e.payload.label);
       // Route by label (the dialing extension's id), unmatched labels stay inert.
       incomingHandlers.get(e.payload.label)?.forEach((h) => h(ch));
     }),
@@ -504,30 +504,25 @@ export async function openChannel(
   await ensureChannelListeners();
   await ensurePeerListeners();
   const uuid = await resolveTarget(target);
-  connectingUuid = uuid;
+  beginDial(label, uuid);
   try {
     await invoke("webrtc_connect", { target: uuid });
     const channelId = await invoke<number>("webrtc_open_channel", { target: uuid, label });
     const ch = new WebRtcChannel(channelId, label, uuid);
     channels.set(channelId, ch);
-    trackChannel(uuid, channelId);
-    connectingUuid = null;
+    trackChannel(uuid, channelId, label);
     return ch;
-  } catch (e) {
-    connectingUuid = null;
-    throw e;
+  } finally {
+    endDial(label);
   }
 }
 
-let connectingUuid: string | null = null;
-
 /**
- * Abort the in-progress connection (if any) at the network level: tears down
- * the PeerConnection in Rust and asks the remote to abort too.
+ * Abort `extId`'s in-progress connection (if any) at the network level.
  */
-export async function cancelConnection(): Promise<void> {
-  const uuid = connectingUuid;
-  connectingUuid = null;
+export async function cancelConnection(extId: string): Promise<void> {
+  const uuid = dialTarget(extId);
+  endDial(extId);
   if (!uuid) return;
   try {
     await invoke("webrtc_cancel", { target: uuid });
