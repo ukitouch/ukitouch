@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-api:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - run: npm ci
+
+      - run: node .github/workflows/publish-api.mjs
+        env:
+          TAG: ${{ github.ref_name }}
+
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux
+            args: --bundles deb
+          - os: windows-latest
+            name: windows
+            args: --bundles nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: build
+        run: npm run tauri -- build ${{ matrix.args }}
+
+      - name: collect bundles
+        shell: bash
+        run: |
+          mkdir -p bundles
+          find src-tauri/target/release/bundle -maxdepth 2 -type f \( -name '*.deb' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} bundles/ \;
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ukitouch-${{ github.ref_name }}-${{ matrix.name }}
+          path: bundles
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: sdk
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "build-tools;34.0.0" --sdk_root="$ANDROID_HOME"
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: decode keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: echo "$KEYSTORE_BASE64" | base64 -d > src-tauri/gen/android/keystore.jks
+
+      - run: |
+          cargo install tauri-cli --version "^2" --locked
+          npm run tauri -- android build --apk
+
+      - name: sign apk
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          APK=$(find src-tauri/gen/android/app/build/outputs -name "*.apk" | head -1)
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" sign \
+            --ks src-tauri/gen/android/keystore.jks \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" \
+            "$APK"
+          ver=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cp "$APK" "ukitouch_${ver}.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ukitouch-${{ github.ref_name }}-android
+          path: ukitouch_*.apk
+
+  release:
+    needs: [build, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: ukitouch-${{ github.ref_name }}-*
+          merge-multiple: true
+
+      - run: find artifacts -type f
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          files: artifacts/**/*
