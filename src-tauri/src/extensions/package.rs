@@ -197,8 +197,21 @@ pub fn read_extension_manifest(dir: String) -> Result<ExtensionManifest, String>
 /// Read any file from an extension directory.
 #[tauri::command]
 pub fn read_extension_file(dir: String, file: String) -> Result<String, String> {
-    let path = Path::new(&dir).join(&file);
+    let path = resolve_extension_file(&Path::new(&dir), &file)?;
     fs::read_to_string(&path).map_err(|e| format!("read file {}: {e}", path.display()))
+}
+
+/// Resolve `file` inside `dir`, rejecting anything that escapes it.
+fn resolve_extension_file(dir: &Path, file: &str) -> Result<PathBuf, String> {
+    let base = dir.canonicalize().map_err(|e| e.to_string())?;
+    let path = base
+        .join(file)
+        .canonicalize()
+        .map_err(|e| format!("{file}: {e}"))?;
+    if !path.starts_with(&base) {
+        return Err(format!("invalid path for {file}"));
+    }
+    Ok(path)
 }
 
 /// Scan extensions in given `dir`.
@@ -478,7 +491,11 @@ mod tests {
         assert_eq!(parse_version("1.2"), None, "too few parts");
         assert_eq!(parse_version("1.2.3.4"), None, "too many parts");
         assert_eq!(parse_version("a.b.c"), None, "non-numeric parts");
-        assert_eq!(parse_version("1.x.3"), None, "non-numeric part in the middle");
+        assert_eq!(
+            parse_version("1.x.3"),
+            None,
+            "non-numeric part in the middle"
+        );
         assert_eq!(parse_version("1.2."), None, "trailing dot");
         assert_eq!(parse_version("-1.2.3"), None, "negative number");
     }
@@ -520,13 +537,13 @@ mod tests {
     fn validate_entry() {
         // (entry, expected ok): must be a plain file name, no paths
         for (entry, ok) in [
-            ("index.js", true), // plain file name
-            (".", false), // path element
-            ("..", false), // path element
-            ("../bad.js", false), // traversal attempt
+            ("index.js", true),      // plain file name
+            (".", false),            // path element
+            ("..", false),           // path element
+            ("../bad.js", false),    // traversal attempt
             ("sub/index.js", false), // nested path
-            ("", false), // empty
-            ("a b.js", false), // disallowed character
+            ("", false),             // empty
+            ("a b.js", false),       // disallowed character
         ] {
             let mut m = manifest();
             m.entry = entry.into();
@@ -590,6 +607,27 @@ mod tests {
 
         m.min_app_version = Some("1.0.1".into());
         assert_eq!(m.incompatibility("1.0.0"), Some("1.0.1"));
+    }
+
+    #[test]
+    fn resolve_file_stays_in_dir() {
+        let tmp = std::env::temp_dir().join(format!("ukitouch-test-{}", std::process::id()));
+        let dir = tmp.join("pub.ext");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.js"), "ok").unwrap();
+        fs::write(tmp.join("outside.txt"), "secret").unwrap();
+
+        for (file, ok) in [
+            ("index.js", true),
+            ("./index.js", true),
+            ("../outside.txt", false),
+            ("../../etc/passwd", false),
+        ] {
+            let r = resolve_extension_file(&dir, file);
+            assert_eq!(r.is_ok(), ok, "{file}");
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
