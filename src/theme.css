@@ -51,7 +51,7 @@
 }
 
 .button-normal {
-    @apply bg-blue-500 hover:bg-blue-600 active:bg-gray-600
+    @apply bg-blue-500 hover:bg-blue-600 active:bg-blue-600
 }
 
 .button-danger {
