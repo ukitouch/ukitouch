@@ -175,7 +175,7 @@ export function activateExtensions(): void {
 //#endregion
 //#region Styles Registry
 
-const styleMap = new Map<string, HTMLStyleElement>();
+const styleMap = new Map<string, { el: HTMLElement; sheet: CSSStyleSheet }>();
 
 /**
  * Register CSS styles for an extension.
@@ -185,20 +185,26 @@ const styleMap = new Map<string, HTMLStyleElement>();
 export function registerStyles(extId: string, css: string): void {
   removeStyles(extId);
 
+  // CSP blocks inline <style> text, constructable stylesheets are not subject to it.
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   const el = document.createElement("style");
   el.dataset.ext = extId;
-  el.textContent = css;
   document.head.appendChild(el);
-  styleMap.set(extId, el);
+  styleMap.set(extId, { el, sheet });
 }
 
 /**
  * Remove styles registered by an extension.
  */
 function removeStyles(extId: string): void {
-  const el = styleMap.get(extId);
-  if (el) {
-    el.remove();
+  const entry = styleMap.get(extId);
+  if (entry) {
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+      (s) => s !== entry.sheet
+    );
+    entry.el.remove();
     styleMap.delete(extId);
   }
 }
