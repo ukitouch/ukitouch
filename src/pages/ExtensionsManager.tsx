@@ -192,6 +192,8 @@ export function ExtensionsManager() {
   }
 
   async function openUrl(url: string) {
+    if (!(await confirm({ message: `Open ${url} in the system browser?`, confirmStyle: "normal" })))
+      return;
     try {
       await invoke("open_url", { url });
     } catch (e) {

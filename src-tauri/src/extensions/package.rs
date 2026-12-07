@@ -123,8 +123,8 @@ impl ExtensionManifest {
                 }
             }
             if let Some(url) = dep.url.as_deref().filter(|u| !u.is_empty()) {
-                if !url.starts_with("http://") && !url.starts_with("https://") {
-                    return Err(format!("requires: url {url:?} must start with http(s)://"));
+                if !url.starts_with("https://") {
+                    return Err(format!("requires: url {url:?} must start with https://"));
                 }
             }
         }
@@ -587,6 +587,9 @@ mod tests {
         assert!(m.validate().is_err());
 
         m.requires = vec![req(|r| r.url = Some("ftp://x".into()))];
+        assert!(m.validate().is_err());
+
+        m.requires = vec![req(|r| r.url = Some("http://x".into()))];
         assert!(m.validate().is_err());
 
         // empty url is allowed

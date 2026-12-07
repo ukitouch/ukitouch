@@ -34,8 +34,8 @@ use tauri_plugin_opener::OpenerExt;
 /// Open a web page in the system browser.
 #[tauri::command]
 fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("only http(s) urls can be opened".into());
+    if !url.starts_with("https://") {
+        return Err("only https urls can be opened".into());
     }
     app.opener()
         .open_url(&url, None::<&str>)
