@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
-export type ButtonVariant = "primary" | "danger" | "dangerFill";
+export type ButtonVariant = "primary" | "normal" | "danger" | "dangerFill";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   /** Visual style. Defaults to `primary`. */
@@ -10,6 +10,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANTS: Record<ButtonVariant, string> = {
   primary: "button-primary text-2",
+  normal: "button-normal",
   danger: "button-danger",
   dangerFill: "button-danger-fill"
 };

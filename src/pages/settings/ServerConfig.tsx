@@ -61,6 +61,7 @@ export default function ServerConfig() {
       message:
         "A new server configuration needs a reconnect, but will close all existing WebRTC connections. You can also apply it by restarting the app.",
       confirmText: "Reconnect",
+      confirmStyle: "normal",
       cancelText: "Later",
     });
     if (ok) {
