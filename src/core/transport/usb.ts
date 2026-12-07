@@ -177,7 +177,6 @@ export async function openUsbChannel(
 ): Promise<Channel> {
   await ensureListeners();
 
-  // TODO: Error handling
   const channelId = await invoke<number>("usb_open_channel", { serial: device?.serial, label });
   const ch = new UsbChannel(channelId, label);
   ch.readyState = "open";
