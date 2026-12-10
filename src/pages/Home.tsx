@@ -4,7 +4,13 @@ import { Button } from "../components/Button";
 import { PageHeader } from "../components/PageHeader";
 import { SettingRow } from "../components/SettingRow";
 import { Select } from "../components/Select";
+import { Toggle } from "../components/Toggle";
 import { toggleUsbListener, usbListenerStore, type UsbListenerMode } from "../core/transport/usb";
+import {
+  startBleAdvertise,
+  stopBleAdvertise,
+  bleAdvertiseStore,
+} from "../core/transport/bt";
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -118,7 +124,58 @@ function HomePage() {
       </div>
 
       <UsbListenerSection />
+
+      <BleAdvertiseSection />
     </div>
+  );
+}
+
+/**
+ * BLE peripheral advertising toggle.
+ * 
+ * TODO: error handling such as system bluetooth doesn't enable
+ */
+function BleAdvertiseSection() {
+  const enabled = useSyncExternalStore(
+    bleAdvertiseStore.subscribe,
+    () => bleAdvertiseStore.get().enabled
+  );
+  const [toggling, setToggling] = useState(false);
+
+  async function toggle(next: boolean) {
+    if (toggling) return;
+    setToggling(true);
+    try {
+      if (next) await startBleAdvertise();
+      else await stopBleAdvertise();
+    } catch (e) {
+      console.error("[bt] advertise toggle failed", e);
+    } finally {
+      window.setTimeout(() => setToggling(false), 500);
+    }
+  }
+
+  return (
+    <SettingRow
+      label="Bluetooth Advertising"
+      action={
+        <Toggle
+          checked={enabled}
+          disabled={toggling}
+          onChange={(next) => void toggle(next)}
+          ariaLabel="Bluetooth Advertising"
+        />
+      }
+      hint="Lets a nearby device connect over Bluetooth LE"
+    >
+      <div className="rounded-md px-3 py-2 bg-box">
+        <span className="text-sm text-2">
+          {enabled
+            ? "Advertising, a central can connect"
+            : "Not advertising"}
+        </span>
+      </div>
+    </SettingRow>
   );
 }
 

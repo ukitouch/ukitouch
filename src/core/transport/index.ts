@@ -55,14 +55,16 @@ export interface UsbOpenSpec {
   device?: UsbDevice;
 }
 
-/**
- * Bluetooth transport.
- * 
- * TODO: not implemented yet
- */
+/** Bluetooth LE transport, the Microchip UART service. */
 export interface BleOpenSpec {
   transport: "ble";
-  // device address, service uuid, ...
+  /**
+   * The peripheral's mac address.
+   *
+   * Addresses are random on many devices and change between advertisements,
+   * always scan first.
+   */
+  address: string;
 }
 
 /** Everything an extension needs to open a channel over some transport. */

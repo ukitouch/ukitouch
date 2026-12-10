@@ -1,6 +1,7 @@
 import {
   createStore,
   UsbDevice,
+  type BtDevice,
   type Channel,
   type DeviceRecord,
   type NetContext,
@@ -65,7 +66,6 @@ function bindChannel(ch: Channel, peerLabel: string): void {
 /** Logic entry */
 export function initPing(ctx: NetContext): void {
   ctxRef = ctx;
-
   pingStore.set({ devices: ctx.getKnownDevices() });
   ctx.onDeviceSeen((devices) => pingStore.set({ devices }));
 
@@ -142,6 +142,32 @@ export async function openUsbPingChannel(device?: UsbDevice): Promise<void> {
     }
     bindChannel(ch, device?.serial ?? "Desktop");
     log("connected (usb)");
+  } catch (err) {
+    if (!cancelled) log(`connect failed: ${String(err)}`);
+    pingStore.set({ connection: { status: "idle" } });
+  }
+}
+
+/** Dial a BLE peripheral by the address a scan returned. */
+export async function openBlePingChannel(device: BtDevice): Promise<void> {
+  if (!ctxRef) return;
+  if (channel) channel.close();
+  cancelled = false;
+  const label = device.name ?? device.address;
+  pingStore.set({ connection: { status: "connecting", peerId: label } });
+  log(`connecting to ${label} (ble)...`);
+  try {
+    const ch = await ctxRef.openChannel({
+      transport: "ble",
+      address: device.address,
+    });
+    if (cancelled) {
+      ch.close();
+      log("connect cancelled");
+      return;
+    }
+    bindChannel(ch, label);
+    log("connected (ble)");
   } catch (err) {
     if (!cancelled) log(`connect failed: ${String(err)}`);
     pingStore.set({ connection: { status: "idle" } });

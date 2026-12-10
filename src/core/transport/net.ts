@@ -3,6 +3,7 @@ import { deviceStore } from "../devices";
 import { getHostInfo } from "../hostinfo";
 import { onChannel, openChannel, cancelConnection } from "./webrtc";
 import { onUsbChannel, openUsbChannel } from "./usb";
+import { onBleChannel, openBleChannel } from "./bt";
 import {
   ensurePeerListeners,
   getPeerStatus,
@@ -104,6 +105,11 @@ export function makeContext(extId: string): NetContext {
           attachHello(ch, "out", extId, "usb")
         );
       }
+      if (transport === "ble") {
+        return openBleChannel(extId, request.address).then(
+          (ch) => attachHello(ch, "out", extId, "ble")
+        );
+      }
       if (transport !== "webrtc") {
         return Promise.reject(
           new Error(`transport not implemented: ${transport}`)
@@ -118,6 +124,7 @@ export function makeContext(extId: string): NetContext {
       const unsubs = [
         onChannel(extId, (ch) => handler(attachHello(ch, "in", extId, "webrtc"))),
         onUsbChannel(extId, (ch) => handler(attachHello(ch, "in", extId, "usb"))),
+        onBleChannel(extId, (ch) => handler(attachHello(ch, "in", extId, "ble"))),
       ];
       return toDisposable(() => {
         for (const unsub of unsubs) unsub();

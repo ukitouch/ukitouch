@@ -1,0 +1,236 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { createStore } from "../utils/store";
+import { Channel, ChannelReadyState } from ".";
+
+/** A peripheral advertising a BLE service. */
+export interface BtDevice {
+  /** Mac address. */
+  address: string;
+  name: string | null;
+  rssi: number | null;
+}
+
+interface BtScanResultEvent {
+  device: BtDevice;
+}
+
+//#region Discovery
+
+/** The running peripheral (advertising) round. */
+export const bleAdvertiseStore = createStore<{ enabled: boolean }>({
+  enabled: false,
+});
+
+/** Start advertising the UART service (Android peripheral role). */
+export async function startBleAdvertise(): Promise<void> {
+  await invoke("ble_peripheral_start");
+  bleAdvertiseStore.set({ enabled: true });
+}
+
+/** Stop advertising the UART service. */
+export async function stopBleAdvertise(): Promise<void> {
+  await invoke("ble_peripheral_stop");
+  bleAdvertiseStore.set({ enabled: false });
+}
+
+/** The running scan round and the devices it has seen so far. */
+export const bleScanStore = createStore<{ enabled: boolean; devices: BtDevice[] }>({
+  enabled: false,
+  devices: [],
+});
+
+let scanListenerReady: Promise<void> | null = null;
+
+/**
+ * Start a scan round if not running. Discoveries arrive as
+ * `bt-scan-result` events and land in {@link bleScanStore}.
+ */
+export async function startBleScan(): Promise<void> {
+  if (!scanListenerReady) {
+    scanListenerReady = listen<BtScanResultEvent>("bt-scan-result", (e) => {
+      const { enabled, devices } = bleScanStore.get();
+      if (!enabled) return;
+      const next = devices.filter((d) => d.address !== e.payload.device.address);
+      next.push(e.payload.device);
+      bleScanStore.set({ devices: next });
+    }).then(() => { });
+  }
+
+  await scanListenerReady;
+  await invoke("bt_scan_start");
+  bleScanStore.set({ enabled: true, devices: [] });
+}
+
+/** Stop the running scan round, if any. */
+export async function stopBleScan(): Promise<void> {
+  await invoke("bt_scan_stop");
+  bleScanStore.set({ enabled: false });
+}
+
+//#endregion
+//#region Channels
+
+interface BtChannelOpenEvent {
+  channel_id: number;
+  label: string;
+}
+interface BtChannelDataEvent {
+  channel_id: number;
+  data: string; // base64
+  /** Whether the message is text. */
+  text: boolean;
+}
+interface BtChannelCloseEvent {
+  channel_id: number;
+  reason: string;
+}
+
+let channelListenersReady: Promise<void> | null = null;
+const channels = new Map<number, BtChannel>();
+const incomingHandlers = new Map<string, Set<(ch: Channel) => void>>();
+
+function ensureChannelListeners(): Promise<void> {
+  if (channelListenersReady) return channelListenersReady;
+  channelListenersReady = Promise.all([
+    listen<BtChannelOpenEvent>("bt-channel-open", (e) => {
+      const ch = new BtChannel(e.payload.channel_id, e.payload.label);
+      ch.readyState = "open";
+      ch.onopen?.(new Event("open"));
+      channels.set(ch.channelId, ch);
+      incomingHandlers
+        .get(e.payload.label)
+        ?.forEach((h) => h(ch));
+    }),
+    listen<BtChannelDataEvent>("bt-channel-data", (e) => {
+      const ch = channels.get(e.payload.channel_id);
+      const bytes = Uint8Array.from(atob(e.payload.data), (c) => c.charCodeAt(0));
+      ch?.deliver(e.payload.text, bytes);
+    }),
+    listen<BtChannelCloseEvent>("bt-channel-close", (e) => {
+      const ch = channels.get(e.payload.channel_id);
+      if (ch) {
+        channels.delete(ch.channelId);
+        ch.handleClose(e.payload.reason);
+      }
+    }),
+  ]).then(() => { });
+  return channelListenersReady;
+}
+
+/**
+ * Register a handler for incoming BLE channels.
+ *
+ * @param extId The extension id whose channels to route here.
+ * @param handler Receives each incoming channel.
+ * @returns An unsubscribe function that removes the handler.
+ */
+export function onBleChannel(
+  extId: string,
+  handler: (ch: Channel) => void
+): () => void {
+  void ensureChannelListeners();
+  let handlers = incomingHandlers.get(extId);
+  if (!handlers) {
+    handlers = new Set();
+    incomingHandlers.set(extId, handlers);
+  }
+  handlers.add(handler);
+  return () => {
+    handlers.delete(handler);
+    if (handlers.size === 0) incomingHandlers.delete(extId);
+  };
+}
+
+function toBytes(
+  data: string | ArrayBuffer | ArrayBufferView | Blob
+): Uint8Array {
+  if (typeof data === "string") return new TextEncoder().encode(data);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  throw new Error("Blob send not supported");
+}
+
+/** A channel opened over the Rust Bluetooth LE layer. */
+class BtChannel implements Channel {
+  readonly label: string;
+  readonly channelId: number;
+  readyState: ChannelReadyState = "connecting";
+  bufferedAmount: number = 0;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onclose: ((ev: Event) => void) | null = null;
+  onopen: ((ev: Event) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+
+  constructor(channelId: number, label: string) {
+    this.channelId = channelId;
+    this.label = label;
+  }
+
+  send(data: string | ArrayBuffer | ArrayBufferView | Blob): void {
+    const bytes = toBytes(data);
+    const text = typeof data === "string";
+    invoke("bt_send", { channelId: this.channelId, data: bytes, text }).catch(
+      (e) => {
+        console.error("[bt] send failed", e);
+        this.onerror?.(new Event("error"));
+      }
+    );
+  }
+
+  close(): void {
+    invoke("bt_close_channel", { channelId: this.channelId }).catch((e) =>
+      console.error("[bt] close failed", e)
+    );
+    this.readyState = "closed";
+  }
+
+  /**
+   * TODO: not implemented yet
+   */
+  getRtt(): Promise<number | null> {
+    return Promise.resolve(null);
+  }
+
+  /**
+   * Deliver an incoming message.
+   *
+   * text as a string, bytes as raw
+   */
+  deliver(text: boolean, bytes: Uint8Array): void {
+    if (!this.onmessage) return;
+    this.onmessage(
+      new MessageEvent("message", {
+        data: text ? new TextDecoder().decode(bytes) : bytes,
+      })
+    );
+  }
+
+  /** Close the channel on the given transport-side reason. */
+  handleClose(reason: string) {
+    this.readyState = "closed";
+    this.onclose?.(
+      new CustomEvent("close", {
+        detail: { reason },
+      })
+    );
+  }
+}
+
+/** Connect to `address` and open a BLE channel labelled `label`. */
+export async function openBleChannel(
+  label: string,
+  address: string
+): Promise<Channel> {
+  await ensureChannelListeners();
+
+  const channelId = await invoke<number>("bt_open_channel", {
+    address,
+    label,
+  });
+  const ch = new BtChannel(channelId, label);
+  ch.readyState = "open";
+  ch.onopen?.(new Event("open"));
+  channels.set(channelId, ch);
+  return ch;
+}

@@ -15,6 +15,10 @@ use extensions::{
     },
 };
 use host::get_host_info;
+use net::bt::{
+    bt_close_channel, bt_open_channel, bt_scan_start, bt_scan_stop, bt_send,
+    peripheral::{ble_peripheral_start, ble_peripheral_stop},
+};
 use net::channel_rtt;
 use net::pipe::{pipe_bind, pipe_unbind, PipeState};
 use net::state::NetState;
@@ -56,12 +60,22 @@ pub fn run() {
 
     builder
         .plugin(orientation_plugin())
+        .plugin(net::bt::peripheral::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            app.manage(Arc::new(NetState::new(app.handle().clone())));
+            let net_state = Arc::new(NetState::new(app.handle().clone()));
+            app.manage(net_state.clone());
+            // Hand the state to the BLE plugin's JNI callbacks.
+            #[cfg(target_os = "android")]
+            {
+                net::bt::jni::set_net_state(net_state.clone());
+                tauri::async_runtime::spawn(async move {
+                    net::bt::start_inbound_queue(net_state);
+                });
+            }
             app.manage(PipeState::default());
             app.manage(ExtensionHost::default());
 
@@ -135,6 +149,13 @@ pub fn run() {
             usb_listen_start,
             usb_listen_state,
             usb_listen_stop,
+            bt_scan_start,
+            bt_scan_stop,
+            bt_open_channel,
+            bt_send,
+            bt_close_channel,
+            ble_peripheral_start,
+            ble_peripheral_stop,
             set_fullscreen,
             set_system_theme,
             get_host_info,
@@ -148,6 +169,16 @@ pub fn run() {
             pipe_unbind,
             open_url,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Stop any running BLE scan round on the way out.
+                let ns = app.state::<Arc<NetState>>();
+                let Ok(mut bt) = ns.bt.lock() else { return };
+                if let Some(scan) = bt.scan.take() {
+                    scan.cancel.cancel();
+                }
+            }
+        });
 }

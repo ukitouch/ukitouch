@@ -2,6 +2,15 @@ import { getHostInfo } from "../core/hostinfo";
 import { setFullscreen } from "../core/utils/ui";
 import { createStore } from "../core/utils/store";
 import { refreshUsbDevices, usbStore } from "../core/transport/usb";
+import {
+  startBleAdvertise,
+  stopBleAdvertise,
+  bleAdvertiseStore,
+  startBleScan,
+  stopBleScan,
+  bleScanStore,
+  type BtDevice,
+} from "../core/transport/bt";
 import { showToast } from "../components/Toast";
 import { nativeCall } from "./extensions";
 import { toDisposable } from "../core/types";
@@ -16,6 +25,13 @@ export {
   setFullscreen,
   refreshUsbDevices,
   usbStore,
+  startBleAdvertise,
+  stopBleAdvertise,
+  bleAdvertiseStore,
+  startBleScan,
+  stopBleScan,
+  bleScanStore,
+  type BtDevice,
   createStore,
   showToast,
   nativeCall,

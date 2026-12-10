@@ -1,3 +1,4 @@
+pub mod bt;
 pub mod pipe;
 pub mod state;
 pub mod usb;

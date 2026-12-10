@@ -1,6 +1,7 @@
 import { Select } from "../components/Select";
 import { PeerDeviceSearch } from "../components/PeerDeviceSearch";
 import { UsbDeviceSelect } from "../components/UsbDeviceSelect";
+import { BleDeviceSelect } from "../components/BleDeviceSelect";
 import { ConfirmProvider, useConfirm } from "../components/Confirm";
 import { ToastProvider, useToast } from "../components/Toast";
 import { Button } from "../components/Button";
@@ -17,6 +18,7 @@ export {
   Select,
   PeerDeviceSearch,
   UsbDeviceSelect,
+  BleDeviceSelect,
   ToastProvider,
   useToast,
   ConfirmProvider,
