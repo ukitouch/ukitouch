@@ -15,6 +15,9 @@ internal const val THEME_PREFS = "ukitouch.theme"
 class MainActivity : TauriActivity() {
   private lateinit var mWebView: WebView
 
+  /** Seeds btleplug's droidplug backend. See net/bt/jni.rs. */
+  private external fun nativeBleInit()
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
 
@@ -29,6 +32,9 @@ class MainActivity : TauriActivity() {
     )
 
     super.onCreate(savedInstanceState)
+
+    // BLE init here, unsure if needs to move to elsewhere.
+    nativeBleInit()
   }
 
   override fun onWebViewCreate(webView: WebView) {

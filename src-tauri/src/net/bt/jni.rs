@@ -18,6 +18,24 @@ fn net_state() -> Option<Arc<crate::net::state::NetState>> {
     NET_STATE.get().cloned()
 }
 
+/// Initialize the droidplug backend. Called from `MainActivity` at startup.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_syome_ukitouch_MainActivity_nativeBleInit(
+    mut env: jni::EnvUnowned<'_>,
+    _this: jni::objects::JObject<'_>,
+) {
+    let mut err = None;
+    env.with_env(|env| {
+        err = super::central::init(env).err();
+        Ok::<(), jni::errors::Error>(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+    if let Some(e) = err {
+        eprintln!("[bt] droidplug init failed: {e}");
+    }
+}
+
 /// `com.syome.ukitouch.BlePeripheralPlugin.nativeWrite(byte[])`.
 ///
 /// One raw write from the central: queue it for the inbound routing,
@@ -25,14 +43,20 @@ fn net_state() -> Option<Arc<crate::net::state::NetState>> {
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_com_syome_ukitouch_BlePeripheralPlugin_nativeWrite(
-    env: jni::JNIEnv<'_>,
+    mut env: jni::EnvUnowned<'_>,
     _this: jni::objects::JObject<'_>,
     bytes: jni::objects::JByteArray<'_>,
 ) {
     // writes need no state here
-    let Ok(arr) = env.convert_byte_array(bytes) else {
+    let arr = env
+        .with_env(|env| {
+            env.convert_byte_array(bytes)
+                .map_err(jni::errors::Error::from)
+        })
+        .resolve::<jni::errors::LogErrorAndDefault>();
+    if arr.is_empty() {
         return;
-    };
+    }
     push_inbound(arr);
 }
 
@@ -43,7 +67,7 @@ pub extern "system" fn Java_com_syome_ukitouch_BlePeripheralPlugin_nativeWrite(
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_com_syome_ukitouch_BlePeripheralPlugin_nativeConnectionState(
-    _env: jni::JNIEnv<'_>,
+    _env: jni::EnvUnowned<'_>,
     _this: jni::objects::JObject<'_>,
     connected: jni::sys::jboolean,
 ) {

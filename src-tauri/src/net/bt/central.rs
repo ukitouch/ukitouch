@@ -32,6 +32,12 @@ pub struct BtDevice {
     pub rssi: Option<i16>,
 }
 
+/// Initialize the droidplug backend.
+#[cfg(target_os = "android")]
+pub fn init(env: &mut jni::Env<'_>) -> Result<(), String> {
+    btleplug::platform::init(env).map_err(|e| e.to_string())
+}
+
 /// Start scanning for UART peripherals until stopped.
 ///
 /// Discoveries are pushed as `bt-scan-result` events.
