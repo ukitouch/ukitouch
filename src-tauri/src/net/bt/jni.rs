@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use tauri::Emitter;
 
-use super::push_inbound;
+use super::peripheral::push_inbound;
 
 /// The app-global `NetState`.
 static NET_STATE: OnceLock<Arc<crate::net::state::NetState>> = OnceLock::new();

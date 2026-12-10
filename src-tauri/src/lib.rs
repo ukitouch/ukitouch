@@ -16,7 +16,7 @@ use extensions::{
 };
 use host::get_host_info;
 use net::bt::{
-    bt_close_channel, bt_open_channel, bt_scan_start, bt_scan_stop, bt_send,
+    central::{bt_close_channel, bt_open_channel, bt_scan_start, bt_scan_stop, bt_send},
     peripheral::{ble_peripheral_start, ble_peripheral_stop},
 };
 use net::channel_rtt;
@@ -73,7 +73,7 @@ pub fn run() {
             {
                 net::bt::jni::set_net_state(net_state.clone());
                 tauri::async_runtime::spawn(async move {
-                    net::bt::start_inbound_queue(net_state);
+                    net::bt::peripheral::start_inbound_queue(net_state);
                 });
             }
             app.manage(PipeState::default());
