@@ -1,15 +1,26 @@
 //! BLE peripheral role.
-//!
-//! TODO: currently only Android implemented
 
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{Manager, State};
 
+use super::UART_SERVICE;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
 #[derive(Default)]
-pub struct BlePeripheral {
+pub(crate) struct BlePeripheral {
     #[cfg(target_os = "android")]
     handle: Option<tauri::plugin::PluginHandle<tauri::Wry>>,
 }
+
+/// The inbound write queue, set up at app startup.
+static INBOUND_QUEUE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<Vec<u8>>> =
+    std::sync::OnceLock::new();
 
 #[allow(unused_variables)]
 pub fn init() -> TauriPlugin<tauri::Wry> {
@@ -34,70 +45,41 @@ pub fn init() -> TauriPlugin<tauri::Wry> {
 #[tauri::command]
 pub async fn ble_peripheral_start(state: State<'_, BlePeripheral>) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    {
-        let handle = state
-            .handle
-            .as_ref()
-            .ok_or("ble peripheral plugin not registered")?;
-        handle
-            .run_mobile_plugin_async::<()>(
-                "start",
-                serde_json::json!({ "serviceUuid": super::UART_SERVICE }),
-            )
-            .await
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(not(target_os = "android"))]
+    return android::start(state).await;
+    #[cfg(target_os = "linux")]
     {
         let _ = &state;
-        Err("not implemented yet".into())
+        linux::start().await
     }
+    #[cfg(windows)]
+    return windows::start();
 }
 
 /// Stop advertising and close the GATT server.
 #[tauri::command]
 pub async fn ble_peripheral_stop(state: State<'_, BlePeripheral>) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    {
-        let handle = state
-            .handle
-            .as_ref()
-            .ok_or("ble peripheral plugin not registered")?;
-        handle
-            .run_mobile_plugin_async::<()>("stop", serde_json::json!({}))
-            .await
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(not(target_os = "android"))]
+    return android::stop(state).await;
+    #[cfg(target_os = "linux")]
     {
         let _ = &state;
-        Err("not implemented yet".into())
+        linux::stop();
+        Ok(())
     }
+    #[cfg(windows)]
+    return windows::stop();
 }
 
-/// Notify the connected central with one frame, base64-encoded.
-///
-/// Used by the inbound channel writer, see [`open_inbound_channel`].
-#[cfg(target_os = "android")]
-pub async fn notify_frame(app: &tauri::AppHandle, frame: &[u8]) -> Result<(), String> {
-    use base64::Engine;
-    let handle = app
-        .try_state::<BlePeripheral>()
-        .and_then(|p| p.handle.clone())
-        .ok_or("ble peripheral plugin not registered")?;
-    handle
-        .run_mobile_plugin_async::<()>(
-            "notify",
-            serde_json::json!({ "data": base64::engine::general_purpose::STANDARD.encode(frame) }),
-        )
-        .await
-        .map_err(|e| e.to_string())
+/// Queue one raw write from the peripheral's GATT server for routing.
+pub(crate) fn push_inbound(bytes: Vec<u8>) {
+    if let Some(queue) = INBOUND_QUEUE.get() {
+        let _ = queue.send(bytes);
+    }
 }
 
 /// Start the inbound write queue's consumer task.
 ///
 /// Called from the app setup, on the tokio runtime.
-#[cfg(target_os = "android")]
 pub fn start_inbound_queue(ns: std::sync::Arc<crate::net::state::NetState>) {
     use tokio::sync::mpsc;
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -110,27 +92,10 @@ pub fn start_inbound_queue(ns: std::sync::Arc<crate::net::state::NetState>) {
     });
 }
 
-/// Queue one raw write from the peripheral's GATT server for routing.
-///
-/// Called by the JNI entry (Android), this only hands the bytes to
-/// the consumer task started by `start_inbound_queue`.
-#[cfg(target_os = "android")]
-pub fn push_inbound(bytes: Vec<u8>) {
-    if let Some(queue) = INBOUND_QUEUE.get() {
-        let _ = queue.send(bytes);
-    }
-}
-
-/// The inbound write queue, set up on first use.
-#[cfg(target_os = "android")]
-static INBOUND_QUEUE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<Vec<u8>>> =
-    std::sync::OnceLock::new();
-
-/// Open an inbound channel on the Android peripheral role.
+/// Open an inbound channel on the peripheral role.
 ///
 /// Returns the channel id.
-#[cfg(target_os = "android")]
-pub fn open_inbound_channel(
+pub(crate) fn open_inbound_channel(
     ns: &std::sync::Arc<crate::net::state::NetState>,
     bt: &mut std::sync::MutexGuard<'_, super::BtState>,
     label: &str,
@@ -159,15 +124,20 @@ pub fn open_inbound_channel(
     });
     bt.channels.insert(channel_id, ch.clone());
 
-    // Writer: frames go back out as GATT notifications via the plugin.
+    // Writer: frames go back out as GATT notifications.
     let wcancel = cancel.clone();
+    #[cfg(target_os = "android")]
     let wapp = ns.app.clone();
     tokio::spawn(async move {
         while let Some(f) = rx.recv().await {
             if wcancel.is_cancelled() {
                 break;
             }
-            if let Err(e) = notify_frame(&wapp, &f).await {
+            #[cfg(target_os = "android")]
+            let r = android::notify(&wapp, &f).await;
+            #[cfg(target_os = "linux")]
+            let r = linux::notify(&f);
+            if let Err(e) = r {
                 eprintln!("[bt] notify failed: {e}");
                 break;
             }
@@ -182,8 +152,7 @@ pub fn open_inbound_channel(
 }
 
 /// Feed the central's raw write bytes into the inbound routing.
-#[cfg(target_os = "android")]
-pub fn feed_inbound(
+pub(crate) fn feed_inbound(
     ns: &std::sync::Arc<crate::net::state::NetState>,
     bt: &mut std::sync::MutexGuard<'_, super::BtState>,
     bytes: &[u8],

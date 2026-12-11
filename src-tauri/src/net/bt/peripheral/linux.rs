@@ -1,0 +1,219 @@
+//! Linux peripheral role over bluer.
+
+use bluer::{
+    adv::Advertisement,
+    agent::Agent,
+    gatt::local::{
+        characteristic_control, service_control, Application, Characteristic,
+        CharacteristicControlEvent, CharacteristicNotify, CharacteristicNotifyMethod,
+        CharacteristicWrite, CharacteristicWriteMethod, Service,
+    },
+    Session,
+};
+use futures_util::StreamExt;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::UART_SERVICE;
+use crate::net::bt::peripheral::push_inbound;
+
+const UART_TX: &str = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E";
+const UART_RX: &str = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E";
+
+/// The live bluer role. Dropping the handles stops
+/// advertising, unregisters the GATT application and the agent.
+pub(super) struct LinuxPeripheral {
+    _agent: AgentHandle,
+    _adv: AdvertisementHandle,
+    _app: ApplicationHandle,
+    /// Frames to notify out on the TX characteristic.
+    pub(super) notify_tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    /// Cancellation for the reader/writer tasks.
+    pub(super) cancel: CancellationToken,
+}
+
+use bluer::adv::AdvertisementHandle;
+use bluer::agent::AgentHandle;
+use bluer::gatt::local::ApplicationHandle;
+
+/// The running Linux peripheral, for the notify path outside of the state.
+pub(super) static LINUX: std::sync::Mutex<Option<LinuxPeripheral>> = std::sync::Mutex::new(None);
+
+/// Start advertising if not already, storing the running role.
+pub(super) async fn start() -> Result<(), String> {
+    if is_running() {
+        return Ok(());
+    }
+    let p = serve().await?;
+    if let Ok(mut g) = LINUX.lock() {
+        *g = Some(p);
+    }
+    Ok(())
+}
+
+/// Stop the running role if any.
+pub(super) fn stop() {
+    if let Ok(mut g) = LINUX.lock() {
+        if let Some(p) = g.take() {
+            p.cancel.cancel();
+        }
+    }
+}
+
+/// Whether the role is running.
+fn is_running() -> bool {
+    LINUX.lock().map(|g| g.is_some()).unwrap_or(false)
+}
+
+/// Notify one frame on the TX characteristic.
+pub(super) fn notify(frame: &[u8]) -> Result<(), String> {
+    let tx = LINUX
+        .lock()
+        .map_err(|_| "not advertising".to_string())?
+        .as_ref()
+        .ok_or("not advertising".to_string())?
+        .notify_tx
+        .clone();
+    tx.send(frame.to_vec())
+        .map_err(|_| "notify task is gone".to_string())
+}
+
+/// Advertise the UART service and serve the GATT application.
+async fn serve() -> Result<LinuxPeripheral, String> {
+    let err = |e: bluer::Error| e.to_string();
+
+    let session = Session::new().await.map_err(err)?;
+    let adapter = session.default_adapter().await.map_err(err)?;
+    adapter.set_powered(true).await.map_err(err)?;
+
+    let agent = Agent {
+        request_default: true,
+        ..Default::default()
+    };
+    let agent_hnd = session.register_agent(agent).await.map_err(err)?;
+
+    let adv = Advertisement {
+        advertisement_type: bluer::adv::Type::Peripheral,
+        service_uuids: [Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?]
+            .into_iter()
+            .collect(),
+        discoverable: Some(true),
+        local_name: Some("ukitouch".to_string()),
+        ..Default::default()
+    };
+    let adv_hnd = adapter.advertise(adv).await.map_err(err)?;
+
+    let (rx_ctrl, rx_handle) = characteristic_control();
+    let (tx_ctrl, tx_handle) = characteristic_control();
+    let (_svc_ctrl, svc_handle) = service_control();
+
+    let (notify_tx, notify_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let cancel = CancellationToken::new();
+
+    let app = Application {
+        services: vec![Service {
+            uuid: Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?,
+            primary: true,
+            characteristics: vec![
+                // The central writes here, feeding the inbound routing.
+                Characteristic {
+                    uuid: Uuid::parse_str(UART_TX).map_err(|e| e.to_string())?,
+                    write: Some(CharacteristicWrite {
+                        write: true,
+                        write_without_response: true,
+                        method: CharacteristicWriteMethod::Io,
+                        ..Default::default()
+                    }),
+                    control_handle: rx_handle,
+                    ..Default::default()
+                },
+                // The page notifies here, the central receives.
+                Characteristic {
+                    uuid: Uuid::parse_str(UART_RX).map_err(|e| e.to_string())?,
+                    notify: Some(CharacteristicNotify {
+                        notify: true,
+                        method: CharacteristicNotifyMethod::Io,
+                        ..Default::default()
+                    }),
+                    control_handle: tx_handle,
+                    ..Default::default()
+                },
+            ],
+            control_handle: svc_handle,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let app_hnd = adapter.serve_gatt_application(app).await.map_err(err)?;
+
+    // Writes from the central, each into the inbound routing.
+    {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            let mut rx_ctrl = rx_ctrl;
+            let mut reader: Option<bluer::gatt::CharacteristicReader> = None;
+            loop {
+                tokio::select! {
+                    evt = rx_ctrl.next() => {
+                        if let Some(CharacteristicControlEvent::Write(req)) = evt {
+                            match req.accept() {
+                                Ok(r) => reader = Some(r),
+                                Err(e) => eprintln!("[bt] accept write: {e}"),
+                            }
+                        }
+                    }
+                    bytes = async {
+                        match reader.as_mut() {
+                            Some(r) => r.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if let Ok(bytes) = bytes {
+                            push_inbound(bytes);
+                        }
+                        // write session over, the next Write request brings a new reader
+                    }
+                    _ = cancel.cancelled() => break,
+                }
+            }
+        });
+    }
+
+    // Frames out to the central, chunked to the notify MTU.
+    {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            let mut tx_ctrl = tx_ctrl;
+            let mut notify_rx = notify_rx;
+            let mut writer = None;
+            let mtu = 23;
+            loop {
+                tokio::select! {
+                    evt = tx_ctrl.next() => {
+                        if let Some(CharacteristicControlEvent::Notify(w)) = evt {
+                            writer = Some(w);
+                        }
+                    }
+                    frame = notify_rx.recv() => {
+                        let Some(frame) = frame else { break };
+                        let Some(writer) = writer.as_ref() else { continue };
+                        for chunk in frame.chunks(mtu) {
+                            if writer.send(chunk).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    _ = cancel.cancelled() => break,
+                }
+            }
+        });
+    }
+
+    Ok(LinuxPeripheral {
+        _agent: agent_hnd,
+        _adv: adv_hnd,
+        _app: app_hnd,
+        notify_tx,
+        cancel,
+    })
+}
