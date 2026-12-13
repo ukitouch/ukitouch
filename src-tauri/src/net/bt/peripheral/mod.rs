@@ -77,6 +77,40 @@ pub(crate) fn push_inbound(bytes: Vec<u8>) {
     }
 }
 
+/// Send `KIND_BYE` to the central, then release the local state.
+///
+/// TODO: a test to guard that `BYE` was sent before the state released
+pub(crate) async fn close_inbound_channel(
+    ns: &std::sync::Arc<crate::net::state::NetState>,
+    channel_id: u64,
+    reason: &str,
+) {
+    let f = super::frame(super::KIND_BYE, b"");
+    #[cfg(target_os = "android")]
+    let r = android::notify(&ns.app, &f).await;
+    #[cfg(target_os = "linux")]
+    let r = linux::notify(&f);
+    if let Err(e) = r {
+        eprintln!("[bt] bye failed: {e}");
+    }
+
+    // release the inbound owner state while we are here
+    {
+        let Ok(mut bt) = ns.bt.lock() else { return };
+        if let Some(owner) = &bt.inbound_owner {
+            if bt
+                .channels
+                .get(&channel_id)
+                .is_some_and(|c| &c.ext_id == owner)
+            {
+                bt.inbound_owner = None;
+                bt.inbound_buf.clear();
+            }
+        }
+    }
+    super::close_channel(ns, channel_id, reason);
+}
+
 /// Start the inbound write queue's consumer task.
 ///
 /// Called from the app setup, on the tokio runtime.
@@ -161,12 +195,22 @@ pub(crate) fn feed_inbound(
     use serde_json::json;
     use tauri::Emitter;
 
-    use super::{take_frame, KIND_HELLO, KIND_TEXT};
+    use super::{take_frame, KIND_BYE, KIND_HELLO, KIND_TEXT};
 
     let mut buf = bt.inbound_buf.remove("").unwrap_or_default();
     buf.extend_from_slice(bytes);
     let mut owner = bt.inbound_owner.take();
+    let mut bye: Option<u64> = None;
     while let Some((kind, payload)) = take_frame(&mut buf) {
+        if kind == KIND_BYE {
+            // the central is closing, release our side
+            bye = owner
+                .as_ref()
+                .and_then(|id| bt.channels.iter().find(|(_, c)| c.ext_id == *id))
+                .map(|(cid, _)| *cid);
+            owner = None;
+            break;
+        }
         if kind == KIND_HELLO {
             // handshake
             let id = String::from_utf8_lossy(&payload).to_string();
@@ -222,4 +266,12 @@ pub(crate) fn feed_inbound(
         bt.inbound_buf.insert("".to_string(), buf);
     }
     bt.inbound_owner = owner;
+
+    // BYE found, close the channel.
+    if let Some(cid) = bye {
+        let ns = ns.clone();
+        tauri::async_runtime::spawn(async move {
+            super::close_channel(&ns, cid, "peer closed");
+        });
+    }
 }

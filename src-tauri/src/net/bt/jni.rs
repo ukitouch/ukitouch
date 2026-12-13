@@ -1,22 +1,6 @@
 //! JNI entry from the local `BlePeripheralPlugin`.
 
-use std::sync::{Arc, OnceLock};
-
-use tauri::Emitter;
-
 use super::peripheral::push_inbound;
-
-/// The app-global `NetState`.
-static NET_STATE: OnceLock<Arc<crate::net::state::NetState>> = OnceLock::new();
-
-/// Record the state for the JNI callbacks. Called once at plugin setup.
-pub fn set_net_state(ns: Arc<crate::net::state::NetState>) {
-    let _ = NET_STATE.set(ns);
-}
-
-fn net_state() -> Option<Arc<crate::net::state::NetState>> {
-    NET_STATE.get().cloned()
-}
 
 /// Initialize the droidplug backend. Called from `MainActivity` at startup.
 #[cfg(target_os = "android")]
@@ -74,8 +58,8 @@ pub extern "system" fn Java_com_syome_ukitouch_BlePeripheralPlugin_nativeConnect
     if connected == jni::sys::JNI_TRUE {
         return;
     }
-    let Some(ns) = net_state() else { return };
-    let (channel_id, ch) = {
+    let Some(ns) = super::net_state() else { return };
+    let channel_id = {
         let mut bt = ns.bt.lock().unwrap();
         let Some(owner) = bt.inbound_owner.take() else {
             return;
@@ -86,17 +70,9 @@ pub extern "system" fn Java_com_syome_ukitouch_BlePeripheralPlugin_nativeConnect
             .find(|(_, c)| c.ext_id == owner)
             .map(|(id, _)| *id);
         bt.inbound_buf.clear();
-        match id {
-            Some(id) => (Some(id), bt.channels.remove(&id)),
-            None => (None, None),
-        }
+        id
     };
-    let (channel_id, Some(ch)) = (channel_id, ch) else {
-        return;
-    };
-    ch.cancel.cancel();
-    let _ = ns.app.emit(
-        "bt-channel-close",
-        serde_json::json!({ "channel_id": channel_id, "reason": "central disconnected" }),
-    );
+    let Some(channel_id) = channel_id else { return };
+    // the central is gone
+    super::close_channel(&ns, channel_id, "central disconnected");
 }

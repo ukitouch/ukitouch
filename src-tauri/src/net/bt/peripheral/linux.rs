@@ -78,6 +78,32 @@ pub(super) fn notify(frame: &[u8]) -> Result<(), String> {
         .map_err(|_| "notify task is gone".to_string())
 }
 
+/// The channel id of the current inbound owner, if any.
+fn inbound_channel_id(bt: &super::super::BtState) -> Option<u64> {
+    let owner = bt.inbound_owner.as_ref()?;
+    bt.channels
+        .iter()
+        .find(|(_, c)| &c.ext_id == owner)
+        .map(|(id, _)| *id)
+}
+
+/// Close the current inbound channel when the platform notices the
+/// central disconnected.
+async fn close_inbound_local() {
+    let Some(ns) = crate::net::bt::net_state() else {
+        return;
+    };
+    let channel_id = {
+        let Ok(mut bt) = ns.bt.lock() else { return };
+        let id = inbound_channel_id(&bt);
+        bt.inbound_owner = None;
+        bt.inbound_buf.clear();
+        id
+    };
+    let Some(channel_id) = channel_id else { return };
+    super::super::close_channel(&ns, channel_id, "peer disconnected");
+}
+
 /// Advertise the UART service and serve the GATT application.
 async fn serve() -> Result<LinuxPeripheral, String> {
     let err = |e: bluer::Error| e.to_string();
@@ -185,7 +211,7 @@ async fn serve() -> Result<LinuxPeripheral, String> {
         tokio::spawn(async move {
             let mut tx_ctrl = tx_ctrl;
             let mut notify_rx = notify_rx;
-            let mut writer = None;
+            let mut writer: Option<bluer::gatt::CharacteristicWriter> = None;
             let mtu = 23;
             loop {
                 tokio::select! {
@@ -202,6 +228,16 @@ async fn serve() -> Result<LinuxPeripheral, String> {
                                 break;
                             }
                         }
+                    }
+                    // the central went away, bluez tears the notify session down
+                    _ = async {
+                        match writer.as_ref() {
+                            Some(w) => w.closed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        writer = None;
+                        close_inbound_local().await;
                     }
                     _ = cancel.cancelled() => break,
                 }

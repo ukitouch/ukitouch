@@ -247,11 +247,13 @@ pub async fn bt_open_channel(
     let rnotify = pair.notify;
     let rcancel = cancel.clone();
     let rapp = app.clone();
+    let rns = ns.clone();
     tokio::spawn(async move {
         if let Err(e) = rperipheral.subscribe(&rnotify).await {
             eprintln!("[bt] subscribe failed: {e}");
         }
         let Ok(notes) = rperipheral.notifications().await else {
+            close_channel(&rns, channel_id, "notification stream gone").await;
             return;
         };
         let mut notes = notes;
@@ -260,13 +262,27 @@ pub async fn bt_open_channel(
         loop {
             tokio::select! {
                 note = notes.next() => {
-                    let Some(ValueNotification { value, .. }) = note else { break };
+                    let Some(ValueNotification { value, .. }) = note else {
+                        // the peer is gone, tear the channel down
+                        close_channel(&rns, channel_id, "peer disconnected").await;
+                        break;
+                    };
                     buf.extend_from_slice(&value);
+                    let mut bye = false;
                     while let Some((kind, payload)) = take_frame(&mut buf) {
+                        if kind == super::KIND_BYE {
+                            // the peer is closing, release the link
+                            bye = true;
+                            break;
+                        }
                         let _ = rapp.emit(
                             "bt-channel-data",
                             json!({ "channel_id": channel_id, "data": B64.encode(&payload), "text": kind == KIND_TEXT }),
                         );
+                    }
+                    if bye {
+                        close_channel(&rns, channel_id, "peer closed").await;
+                        break;
                     }
                 }
                 _ = rcancel.cancelled() => break,
@@ -277,6 +293,35 @@ pub async fn bt_open_channel(
     Ok(channel_id)
 }
 
+/// Release the local state and drop the link.
+///
+/// For the central side, drop the [`Peripheral`].
+///
+/// For the peripheral side, GATT connection should be automatically dropped.
+///
+/// TODO: add a test to guard this
+pub(crate) async fn close_channel(
+    ns: &Arc<crate::net::state::NetState>,
+    channel_id: u64,
+    reason: &str,
+) {
+    let ch = {
+        let Ok(mut bt) = ns.bt.lock() else { return };
+        bt.channels.remove(&channel_id)
+    };
+    let Some(ch) = ch else { return };
+
+    ch.cancel.cancel();
+    if let Some(p) = &ch.peripheral {
+        let _ = p.disconnect().await;
+    }
+    use tauri::Emitter;
+    let _ = ns.app.emit(
+        "bt-channel-close",
+        serde_json::json!({ "channel_id": channel_id, "reason": reason }),
+    );
+}
+
 /// Close a channel.
 #[tauri::command]
 pub async fn bt_close_channel(
@@ -284,20 +329,19 @@ pub async fn bt_close_channel(
     channel_id: u64,
 ) -> Result<(), String> {
     let ns: Arc<crate::net::state::NetState> = state.inner().clone();
-    let ch = {
-        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
+    // an inbound channel is closed with BYE signal, an outbound one
+    // by dropping the link
+    let inbound = {
+        let Ok(bt) = ns.bt.lock() else { return Ok(()) };
         bt.channels
-            .remove(&channel_id)
-            .ok_or("channel not found".to_string())?
+            .get(&channel_id)
+            .is_some_and(|c| c.peripheral.is_none())
     };
-    ch.cancel.cancel();
-    if let Some(p) = &ch.peripheral {
-        let _ = p.disconnect().await;
+    if inbound {
+        super::peripheral::close_inbound_channel(&ns, channel_id, "user closed").await;
+    } else {
+        close_channel(&ns, channel_id, "user closed").await;
     }
-    let _ = ns.app.emit(
-        "bt-channel-close",
-        json!({ "channel_id": channel_id, "reason": "user closed" }),
-    );
     Ok(())
 }
 
