@@ -152,7 +152,6 @@ pub(crate) fn open_inbound_channel(
     let ch = std::sync::Arc::new(BtChannel {
         ext_id: label.to_string(),
         peripheral: None,
-        write: None,
         tx,
         cancel: cancel.clone(),
     });

@@ -4,19 +4,27 @@ use std::sync::Arc;
 
 use std::collections::HashMap;
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use btleplug::api::{
     Central, CentralEvent, CharPropFlags, Characteristic, Manager as _, Peripheral, ScanFilter,
-    WriteType,
+    ValueNotification, WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral as BPeripheral};
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{ScanState, UART_SERVICE};
+use super::{
+    frame, take_frame, BtChannel, ScanState, FRAME_OVERHEAD, KIND_BYE, KIND_HELLO, KIND_TEXT,
+    UART_SERVICE,
+};
+
+use super::close_channel;
 
 /// A discovered peripheral, for the frontend's device list.
 #[derive(Serialize, Clone)]
@@ -148,6 +156,141 @@ pub async fn bt_scan_stop(
     scan.cancel.cancel();
     let _ = scan.handle.await;
     Ok(())
+}
+
+/// Connect to a peripheral and open a channel on its UART service.
+///
+/// Returns the channel id for `bt_send` and `bt_close_channel`.
+#[tauri::command]
+pub async fn bt_open_channel(
+    app: AppHandle,
+    state: State<'_, Arc<crate::net::state::NetState>>,
+    address: String,
+    label: String,
+) -> Result<u64, String> {
+    let ns: Arc<crate::net::state::NetState> = state.inner().clone();
+    let service = Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?;
+
+    // new manager
+    let manager = Manager::new().await.map_err(|e| e.to_string())?;
+    let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
+    let Some(adapter) = adapters.into_iter().next() else {
+        return Err("no bluetooth adapter".into());
+    };
+
+    // discover services and characteristics
+    let peripheral = find_peripheral(&adapter, &address).await?;
+    peripheral.connect().await.map_err(|e| e.to_string())?;
+    peripheral
+        .discover_services()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let pair = uart_pair(&peripheral, &service)?;
+    let payload = peripheral.mtu().saturating_sub(FRAME_OVERHEAD as u16) as usize;
+    let payload = payload.max(1);
+
+    // create channel
+    let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let cancel = CancellationToken::new();
+
+    let channel_id = {
+        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
+        let id = bt.next_channel_id;
+        bt.next_channel_id += 1;
+        id
+    };
+    let ch = Arc::new(BtChannel {
+        ext_id: label.clone(),
+        peripheral: Some(peripheral.clone()),
+        tx,
+        cancel: cancel.clone(),
+    });
+    ns.bt
+        .lock()
+        .map_err(|e| e.to_string())?
+        .channels
+        .insert(channel_id, ch);
+
+    // Handshake: the first frame includes the channel label(extension id).
+    if let Some(c) = &pair.write {
+        let hello = frame(KIND_HELLO, label.as_bytes());
+        write_chunked(&peripheral, c, &hello, payload)
+            .await
+            .map_err(|e| format!("handshake: {e}"))?;
+    }
+
+    // Writer: frames go out one ATT write at a time, chunked to the payload.
+    let wperipheral = peripheral.clone();
+    let wchar = pair.write.clone();
+    let wcancel = cancel.clone();
+    tokio::spawn(async move {
+        let mut rx = rx;
+        loop {
+            tokio::select! {
+                frame = rx.recv() => {
+                    let Some(frame) = frame else { break };
+                    if let Some(c) = &wchar {
+                        if let Err(e) = write_chunked(&wperipheral, c, &frame, payload).await {
+                            eprintln!("[bt] write failed: {e}");
+                            break;
+                        }
+                    }
+                }
+                _ = wcancel.cancelled() => break,
+            }
+        }
+    });
+
+    // Reader: notifications become frames, frames become events.
+    let rperipheral = peripheral.clone();
+    let rnotify = pair.notify;
+    let rcancel = cancel.clone();
+    let rapp = app.clone();
+    let rns = ns.clone();
+    tokio::spawn(async move {
+        if let Err(e) = rperipheral.subscribe(&rnotify).await {
+            eprintln!("[bt] subscribe failed: {e}");
+        }
+        let Ok(notes) = rperipheral.notifications().await else {
+            close_channel(&rns, channel_id, "notification stream gone").await;
+            return;
+        };
+        let mut notes = notes;
+        let mut buf: Vec<u8> = Vec::new();
+
+        loop {
+            tokio::select! {
+                note = notes.next() => {
+                    let Some(ValueNotification { value, .. }) = note else {
+                        // the peer is gone, tear the channel down
+                        close_channel(&rns, channel_id, "peer disconnected").await;
+                        break;
+                    };
+                    buf.extend_from_slice(&value);
+                    let mut bye = false;
+                    while let Some((kind, payload)) = take_frame(&mut buf) {
+                        if kind == KIND_BYE {
+                            // the peer is closing, release the link
+                            bye = true;
+                            break;
+                        }
+                        let _ = rapp.emit(
+                            "bt-channel-data",
+                            json!({ "channel_id": channel_id, "data": B64.encode(&payload), "text": kind == KIND_TEXT }),
+                        );
+                    }
+                    if bye {
+                        close_channel(&rns, channel_id, "peer closed").await;
+                        break;
+                    }
+                }
+                _ = rcancel.cancelled() => break,
+            }
+        }
+    });
+
+    Ok(channel_id)
 }
 
 /// Look up a peripheral by address among the adapter's known peripherals.
