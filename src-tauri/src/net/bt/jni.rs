@@ -74,5 +74,7 @@ pub extern "system" fn Java_com_syome_ukitouch_BlePeripheralPlugin_nativeConnect
     };
     let Some(channel_id) = channel_id else { return };
     // the central is gone
-    super::close_channel(&ns, channel_id, "central disconnected");
+    tauri::async_runtime::spawn(async move {
+        super::close_channel(&ns, channel_id, "central disconnected").await;
+    });
 }

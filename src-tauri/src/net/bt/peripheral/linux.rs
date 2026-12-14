@@ -101,7 +101,7 @@ async fn close_inbound_local() {
         id
     };
     let Some(channel_id) = channel_id else { return };
-    super::super::close_channel(&ns, channel_id, "peer disconnected");
+    super::super::close_channel(&ns, channel_id, "peer disconnected").await;
 }
 
 /// Advertise the UART service and serve the GATT application.

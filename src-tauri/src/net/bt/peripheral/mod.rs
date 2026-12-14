@@ -108,7 +108,7 @@ pub(crate) async fn close_inbound_channel(
             }
         }
     }
-    super::close_channel(ns, channel_id, reason);
+    super::close_channel(ns, channel_id, reason).await;
 }
 
 /// Start the inbound write queue's consumer task.
@@ -271,7 +271,7 @@ pub(crate) fn feed_inbound(
     if let Some(cid) = bye {
         let ns = ns.clone();
         tauri::async_runtime::spawn(async move {
-            super::close_channel(&ns, cid, "peer closed");
+            super::close_channel(&ns, cid, "peer closed").await;
         });
     }
 }
