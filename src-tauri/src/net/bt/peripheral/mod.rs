@@ -196,7 +196,7 @@ pub(crate) fn feed_inbound(
 
     use super::{take_frame, KIND_BYE, KIND_HELLO, KIND_TEXT};
 
-    let mut buf = bt.inbound_buf.remove("").unwrap_or_default();
+    let mut buf = std::mem::take(&mut bt.inbound_buf);
     buf.extend_from_slice(bytes);
     let mut owner = bt.inbound_owner.take();
     let mut bye: Option<u64> = None;
@@ -229,7 +229,7 @@ pub(crate) fn feed_inbound(
                     Ok(_) => {}
                     Err(e) => {
                         eprintln!("[bt] inbound channel: {e}");
-                        bt.inbound_buf.insert("".to_string(), buf);
+                        bt.inbound_buf = buf;
                         bt.inbound_owner = owner;
                         return;
                     }
@@ -241,7 +241,7 @@ pub(crate) fn feed_inbound(
         // data frame
         let Some(id) = &owner else {
             eprintln!("[bt] inbound data before handshake, dropped");
-            bt.inbound_buf.insert("".to_string(), buf);
+            bt.inbound_buf = buf;
             bt.inbound_owner = owner;
             return;
         };
@@ -252,7 +252,7 @@ pub(crate) fn feed_inbound(
             .map(|(cid, _)| *cid)
         else {
             eprintln!("[bt] inbound channel for {id:?} vanished, dropped");
-            bt.inbound_buf.insert("".to_string(), buf);
+            bt.inbound_buf = buf;
             bt.inbound_owner = owner;
             return;
         };
@@ -262,7 +262,7 @@ pub(crate) fn feed_inbound(
         );
     }
     if !buf.is_empty() {
-        bt.inbound_buf.insert("".to_string(), buf);
+        bt.inbound_buf = buf;
     }
     bt.inbound_owner = owner;
 

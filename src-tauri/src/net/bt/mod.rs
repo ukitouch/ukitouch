@@ -58,7 +58,7 @@ pub struct BtState {
     pub scan: Option<ScanState>,
     /// Reassembly buffer of the inbound (peripheral role) writes.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub inbound_buf: HashMap<String, Vec<u8>>,
+    pub inbound_buf: Vec<u8>,
     /// The extension id claimed by the current connection's handshake,
     /// set by the first `KIND_HELLO` frame.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
