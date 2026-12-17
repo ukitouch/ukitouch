@@ -56,6 +56,8 @@ pub struct BtState {
     pub next_channel_id: u64,
     /// Running scan round, `None` when not scanning.
     pub scan: Option<ScanState>,
+    /// In-progress `bt_open_channel` calls, keyed by address.
+    pub pending: HashMap<String, Arc<BtChannel>>,
     /// Reassembly buffer of the inbound (peripheral role) writes.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub inbound_buf: Vec<u8>,

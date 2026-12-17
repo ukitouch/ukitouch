@@ -217,6 +217,9 @@ class BtChannel implements Channel {
   }
 }
 
+/** Extensions currently dialing, label -> address. */
+const dials = new Map<string, string>();
+
 /** Connect to `address` and open a BLE channel labelled `label`. */
 export async function openBleChannel(
   label: string,
@@ -224,13 +227,29 @@ export async function openBleChannel(
 ): Promise<Channel> {
   await ensureChannelListeners();
 
-  const channelId = await invoke<number>("bt_open_channel", {
-    address,
-    label,
-  });
+  dials.set(label, address);
+  let channelId: number;
+  try {
+    channelId = await invoke<number>("bt_open_channel", {
+      address,
+      label,
+    });
+  } finally {
+    dials.delete(label);
+  }
   const ch = new BtChannel(channelId, label);
   ch.readyState = "open";
   ch.onopen?.(new Event("open"));
   channels.set(channelId, ch);
   return ch;
+}
+
+/**
+ * Abort `extId`'s in-progress BLE dial if any.
+ */
+export async function cancelBleConnection(extId: string): Promise<void> {
+  const address = dials.get(extId);
+  if (!address) return;
+  dials.delete(extId);
+  await invoke("bt_cancel_open", { address });
 }

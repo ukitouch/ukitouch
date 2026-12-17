@@ -171,53 +171,93 @@ pub async fn bt_open_channel(
     let ns: Arc<crate::net::state::NetState> = state.inner().clone();
     let service = Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?;
 
+    let cancel = CancellationToken::new();
+    let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    {
+        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
+        if bt.pending.contains_key(&address) {
+            return Err(format!("connection to {address} already in progress"));
+        }
+        bt.pending.insert(
+            address.clone(),
+            Arc::new(BtChannel {
+                ext_id: label.clone(),
+                peripheral: None,
+                tx: tx.clone(),
+                cancel: cancel.clone(),
+            }),
+        );
+    }
+
     // new manager
     let manager = Manager::new().await.map_err(|e| e.to_string())?;
     let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
     let Some(adapter) = adapters.into_iter().next() else {
+        drop_pending(&ns, &address);
         return Err("no bluetooth adapter".into());
     };
 
     // discover services and characteristics
-    let peripheral = find_peripheral(&adapter, &address).await?;
-    peripheral.connect().await.map_err(|e| e.to_string())?;
-    peripheral
-        .discover_services()
-        .await
-        .map_err(|e| e.to_string())?;
+    let peripheral = match find_peripheral(&adapter, &address).await {
+        Ok(p) => p,
+        Err(e) => {
+            drop_pending(&ns, &address);
+            return Err(e);
+        }
+    };
+    if cancel.is_cancelled() {
+        drop_pending(&ns, &address);
+        return Err("cancelled".into());
+    }
+    if let Err(e) = peripheral.connect().await {
+        drop_pending(&ns, &address);
+        return Err(e.to_string());
+    }
+    if let Err(e) = peripheral.discover_services().await {
+        drop_pending(&ns, &address);
+        let _ = peripheral.disconnect().await;
+        return Err(e.to_string());
+    }
+    if cancel.is_cancelled() {
+        drop_pending(&ns, &address);
+        let _ = peripheral.disconnect().await;
+        return Err("cancelled".into());
+    }
 
-    let pair = uart_pair(&peripheral, &service)?;
+    let pair = match uart_pair(&peripheral, &service) {
+        Ok(p) => p,
+        Err(e) => {
+            drop_pending(&ns, &address);
+            return Err(e);
+        }
+    };
     let payload = peripheral.mtu().saturating_sub(FRAME_OVERHEAD as u16) as usize;
     let payload = payload.max(1);
 
     // create channel
-    let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let cancel = CancellationToken::new();
-
     let channel_id = {
         let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
         let id = bt.next_channel_id;
         bt.next_channel_id += 1;
+        let ch = Arc::new(BtChannel {
+            ext_id: label.clone(),
+            peripheral: Some(peripheral.clone()),
+            tx: tx.clone(),
+            cancel: cancel.clone(),
+        });
+        bt.pending.remove(&address);
+        bt.channels.insert(id, ch);
         id
     };
-    let ch = Arc::new(BtChannel {
-        ext_id: label.clone(),
-        peripheral: Some(peripheral.clone()),
-        tx,
-        cancel: cancel.clone(),
-    });
-    ns.bt
-        .lock()
-        .map_err(|e| e.to_string())?
-        .channels
-        .insert(channel_id, ch);
 
     // Handshake: the first frame includes the channel label(extension id).
     if let Some(c) = &pair.write {
         let hello = frame(KIND_HELLO, label.as_bytes());
-        write_chunked(&peripheral, c, &hello, payload)
-            .await
-            .map_err(|e| format!("handshake: {e}"))?;
+        if let Err(e) = write_chunked(&peripheral, c, &hello, payload).await {
+            drop_pending(&ns, &address);
+            let _ = peripheral.disconnect().await;
+            return Err(format!("handshake: {e}"));
+        }
     }
 
     // Writer: frames go out one ATT write at a time, chunked to the payload.
@@ -291,6 +331,30 @@ pub async fn bt_open_channel(
     });
 
     Ok(channel_id)
+}
+
+/// Remove the opening channel for `address`.
+fn drop_pending(ns: &Arc<crate::net::state::NetState>, address: &str) {
+    if let Ok(mut bt) = ns.bt.lock() {
+        bt.pending.remove(address);
+    }
+}
+
+/// Abort an in-progress `bt_open_channel` for `address`, if any.
+#[tauri::command]
+pub async fn bt_cancel_open(
+    state: State<'_, Arc<crate::net::state::NetState>>,
+    address: String,
+) -> Result<(), String> {
+    let ns: Arc<crate::net::state::NetState> = state.inner().clone();
+    let pending = {
+        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
+        bt.pending.remove(&address)
+    };
+    if let Some(pending) = pending {
+        pending.cancel.cancel();
+    }
+    Ok(())
 }
 
 /// Look up a peripheral by address among the adapter's known peripherals.

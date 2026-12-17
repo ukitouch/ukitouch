@@ -17,7 +17,7 @@ use extensions::{
 use host::get_host_info;
 use net::bt::{
     bt_close_channel, bt_send,
-    central::{bt_open_channel, bt_scan_start, bt_scan_stop},
+    central::{bt_cancel_open, bt_open_channel, bt_scan_start, bt_scan_stop},
     peripheral::{ble_peripheral_start, ble_peripheral_stop},
 };
 use net::channel_rtt;
@@ -153,6 +153,7 @@ pub fn run() {
             bt_scan_start,
             bt_scan_stop,
             bt_open_channel,
+            bt_cancel_open,
             bt_send,
             bt_close_channel,
             ble_peripheral_start,

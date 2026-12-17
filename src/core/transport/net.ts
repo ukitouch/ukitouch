@@ -3,7 +3,7 @@ import { deviceStore } from "../devices";
 import { getHostInfo } from "../hostinfo";
 import { onChannel, openChannel, cancelConnection } from "./webrtc";
 import { onUsbChannel, openUsbChannel } from "./usb";
-import { onBleChannel, openBleChannel } from "./bt";
+import { onBleChannel, openBleChannel, cancelBleConnection } from "./bt";
 import {
   ensurePeerListeners,
   getPeerStatus,
@@ -136,7 +136,9 @@ export function makeContext(extId: string): NetContext {
       }
       return channel.bindPipe(addr);
     },
-    cancelOpenChannel: () => cancelConnection(extId),
+    cancelOpenChannel: async () => {
+      await Promise.all([cancelConnection(extId), cancelBleConnection(extId)]);
+    },
     getKnownDevices: () => deviceStore.getSnapshot().devices,
     getPeerStatus: (target) => getPeerStatus(target, extId),
     onPeerStatus: (handler) => {
