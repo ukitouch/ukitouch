@@ -41,9 +41,28 @@ pub fn init(env: &mut jni::Env<'_>) -> Result<(), String> {
     btleplug::platform::init(env).map_err(|e| e.to_string())
 }
 
+/// Open the manager and adapter if not exist.
+async fn ensure_adapter(ns: &Arc<crate::net::state::NetState>) -> Result<Adapter, String> {
+    {
+        let bt = ns.bt.lock().map_err(|e| e.to_string())?;
+        if let Some(adapter) = &bt.adapter {
+            return Ok(adapter.clone());
+        }
+    }
+    let manager = Manager::new().await.map_err(|e| e.to_string())?;
+    let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
+    let Some(adapter) = adapters.into_iter().next() else {
+        return Err("no bluetooth adapter".into());
+    };
+    let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
+    bt.adapter = Some(adapter.clone());
+    Ok(adapter)
+}
+
 /// Start scanning for UART peripherals until stopped.
 ///
-/// Discoveries are pushed as `bt-scan-result` events.
+/// Discoveries are pushed as `bt-scan-result` events and recorded in the
+/// state's device table.
 #[tauri::command]
 pub async fn bt_scan_start(
     state: State<'_, Arc<crate::net::state::NetState>>,
@@ -56,12 +75,7 @@ pub async fn bt_scan_start(
         }
     }
 
-    // new manager
-    let manager = Manager::new().await.map_err(|e| e.to_string())?;
-    let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
-    let Some(adapter) = adapters.into_iter().next() else {
-        return Err("no bluetooth adapter".into());
-    };
+    let adapter = ensure_adapter(&ns).await?;
     adapter
         .start_scan(ScanFilter {
             services: vec![Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?],
@@ -73,8 +87,9 @@ pub async fn bt_scan_start(
     let cancel = CancellationToken::new();
     let scancel = cancel.clone();
     let sapp = ns.app.clone();
+    let snss = ns.clone();
     let handle = tokio::spawn(async move {
-        scan_loop(adapter, scancel, sapp).await;
+        scan_loop(adapter, scancel, sapp, snss).await;
     });
 
     let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
@@ -83,7 +98,12 @@ pub async fn bt_scan_start(
 }
 
 /// Drive the adapter's event stream, emitting one `bt-scan-result` per device seen.
-async fn scan_loop(adapter: Adapter, cancel: CancellationToken, app: AppHandle) {
+async fn scan_loop(
+    adapter: Adapter,
+    cancel: CancellationToken,
+    app: AppHandle,
+    ns: Arc<crate::net::state::NetState>,
+) {
     let service = match Uuid::parse_str(UART_SERVICE) {
         Ok(s) => s,
         Err(e) => {
@@ -108,6 +128,22 @@ async fn scan_loop(adapter: Adapter, cancel: CancellationToken, app: AppHandle) 
                 let Some(event) = event else { break };
                 let id = match event {
                     CentralEvent::DeviceDiscovered(id) | CentralEvent::DeviceUpdated(id) => id,
+                    CentralEvent::DeviceDisconnected(id) => {
+                        // forget the device the same way the adapter does
+                        let address = {
+                            let Ok(bt) = ns.bt.lock() else { continue };
+                            bt.devices.iter()
+                                .find(|(_, p)| p.id() == id)
+                                .map(|(a, _)| a.clone())
+                        };
+                        if let Some(address) = address {
+                            seen.remove(&address);
+                            if let Ok(mut bt) = ns.bt.lock() {
+                                bt.devices.remove(&address);
+                            }
+                        }
+                        continue;
+                    }
                     CentralEvent::ServicesAdvertisement { id, services } => {
                         if !services.contains(&service) {
                             continue;
@@ -130,6 +166,10 @@ async fn scan_loop(adapter: Adapter, cancel: CancellationToken, app: AppHandle) 
                     name: props.local_name.clone().or(props.advertisement_name.clone()),
                     rssi: props.rssi,
                 };
+                // record for dialing
+                if let Ok(mut bt) = ns.bt.lock() {
+                    bt.devices.insert(dev.address.clone(), p.clone());
+                }
                 let fresh = !seen.contains_key(&dev.address);
                 seen.insert(dev.address.clone(), dev.clone());
                 if fresh {
@@ -189,22 +229,31 @@ pub async fn bt_open_channel(
         );
     }
 
-    // new manager
-    let manager = Manager::new().await.map_err(|e| e.to_string())?;
-    let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
-    let Some(adapter) = adapters.into_iter().next() else {
-        drop_pending(&ns, &address);
-        return Err("no bluetooth adapter".into());
+    // get peripheral
+    let peripheral = match ensure_adapter(&ns).await {
+        Ok(_) => {
+            let bt = ns.bt.lock().map_err(|e| e.to_string())?;
+            match bt.devices.get(&address).cloned() {
+                Some(p) => Ok(p),
+                None => {
+                    drop_pending(&ns, &address);
+                    return Err(format!("unkown peripheral {address}"));
+                }
+            }
+        }
+        Err(e) => {
+            drop_pending(&ns, &address);
+            return Err(e);
+        }
     };
-
-    // discover services and characteristics
-    let peripheral = match find_peripheral(&adapter, &address).await {
+    let peripheral = match peripheral {
         Ok(p) => p,
         Err(e) => {
             drop_pending(&ns, &address);
             return Err(e);
         }
     };
+
     if cancel.is_cancelled() {
         drop_pending(&ns, &address);
         return Err("cancelled".into());
@@ -228,6 +277,7 @@ pub async fn bt_open_channel(
         Ok(p) => p,
         Err(e) => {
             drop_pending(&ns, &address);
+            let _ = peripheral.disconnect().await;
             return Err(e);
         }
     };
@@ -254,8 +304,7 @@ pub async fn bt_open_channel(
     if let Some(c) = &pair.write {
         let hello = frame(KIND_HELLO, label.as_bytes());
         if let Err(e) = write_chunked(&peripheral, c, &hello, payload).await {
-            drop_pending(&ns, &address);
-            let _ = peripheral.disconnect().await;
+            close_channel(&ns, channel_id, "handshake failed").await;
             return Err(format!("handshake: {e}"));
         }
     }
@@ -355,23 +404,6 @@ pub async fn bt_cancel_open(
         pending.cancel.cancel();
     }
     Ok(())
-}
-
-/// Look up a peripheral by address among the adapter's known peripherals.
-pub(super) async fn find_peripheral(
-    adapter: &Adapter,
-    address: &str,
-) -> Result<BPeripheral, String> {
-    for p in adapter.peripherals().await.map_err(|e| e.to_string())? {
-        if let Some(props) = p.properties().await.map_err(|e| e.to_string())? {
-            if props.address.to_string() == address {
-                return Ok(p);
-            }
-        }
-    }
-
-    // TODO: need a test to assert the address will not change during advertising
-    Err(format!("peripheral {address} not known"))
 }
 
 /// A characteristic pair of one GATT service.

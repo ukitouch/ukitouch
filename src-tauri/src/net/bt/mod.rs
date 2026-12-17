@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use btleplug::api::Peripheral;
+use btleplug::platform::{Adapter, Peripheral as BPeripheral};
 use tauri::State;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -51,9 +52,12 @@ pub struct BtChannel {
 
 #[derive(Default)]
 pub struct BtState {
+    pub adapter: Option<Adapter>,
     /// channel_id -> channel
     pub channels: HashMap<u64, Arc<BtChannel>>,
     pub next_channel_id: u64,
+    /// address -> peripheral.
+    pub devices: HashMap<String, BPeripheral>,
     /// Running scan round, `None` when not scanning.
     pub scan: Option<ScanState>,
     /// In-progress `bt_open_channel` calls, keyed by address.
