@@ -10,6 +10,7 @@ import {
   pingStore,
   sendPing,
 } from "./api";
+import type { ChannelState } from "@ukitouch/extension";
 import {
   Button,
   PageHeader,
@@ -28,6 +29,20 @@ import {
 } from "@ukitouch/extension";
 
 type Mode = "webrtc" | "usb" | "ble";
+
+/** Button label for the current state. */
+function connectLabel(status: ChannelState): string {
+  switch (status) {
+    case "connecting":
+      return "Cancel";
+    case "open":
+      return "Disconnect";
+    case "disconnecting":
+      return "Disconnecting";
+    default:
+      return "Connect";
+  }
+}
 
 export default function PingView() {
   const state = useSyncExternalStore(pingStore.subscribe, pingStore.get);
@@ -48,7 +63,7 @@ export default function PingView() {
   const [platform, setPlatform] = useState<Platform | null>(null);
   const isDesktop = platform === "windows" || platform === "linux";
 
-  const status = state.connection.status;
+  const status = state.connection;
   const canConnect = selectedUuid !== null || query.trim() !== "";
 
   useEffect(() => {
@@ -56,8 +71,9 @@ export default function PingView() {
   }, []);
 
   function onWebrtcConnect() {
+    if (status === "disconnecting") return;
     if (status === "connecting") cancelConnect();
-    else if (status === "connected") disconnect();
+    else if (status === "open") disconnect();
     else if (selectedUuid) {
       const dev = state.devices.find((d) => d.uuid === selectedUuid);
       if (dev) {
@@ -70,8 +86,9 @@ export default function PingView() {
   }
 
   function onUsbConnectClick() {
+    if (status === "disconnecting") return;
     if (status === "connecting") cancelConnect();
-    else if (status === "connected") disconnect();
+    else if (status === "open") disconnect();
     else {
       void openUsbPingChannel(usbDevice ?? undefined);
     }
@@ -102,17 +119,14 @@ export default function PingView() {
         </Button>
         <Button
           onClick={() => {
+            if (status === "disconnecting") return;
             if (status === "connecting") cancelConnect();
-            else if (status === "connected") disconnect();
+            else if (status === "open") disconnect();
             else if (bleDevice) void openBlePingChannel(bleDevice);
           }}
-          disabled={status === "idle" && !bleDevice}
+          disabled={(status === "idle" && !bleDevice) || status === "disconnecting"}
         >
-          {status === "connecting"
-            ? "Cancel"
-            : status === "connected"
-              ? "Disconnect"
-              : "Connect"}
+          {connectLabel(status)}
         </Button>
       </div>
     </div>
@@ -142,23 +156,19 @@ export default function PingView() {
         <div className="flex gap-2">
           <Button
             onClick={onWebrtcConnect}
-            disabled={status === "idle" && !canConnect}
+            disabled={status === "disconnecting" || (status === "idle" && !canConnect)}
           >
-            {status === "connecting"
-              ? "Cancel"
-              : status === "connected"
-                ? "Disconnect"
-                : "Connect"}
+            {connectLabel(status)}
           </Button>
           <Button
             onClick={sendPing}
-            disabled={status !== "connected"}
+            disabled={status !== "open"}
           >
             Ping
           </Button>
           <Button
             onClick={measureRtt}
-            disabled={status !== "connected"}
+            disabled={status !== "open"}
           >
             RTT
           </Button>
@@ -191,23 +201,19 @@ export default function PingView() {
       <div className="flex flex-wrap gap-2">
         <Button
           onClick={onUsbConnectClick}
-          disabled={usbDevices.length === 0}
+          disabled={usbDevices.length === 0 || status === "disconnecting"}
         >
-          {status === "connecting"
-            ? "Cancel"
-            : status === "connected"
-              ? "Disconnect"
-              : "Connect"}
+          {connectLabel(status)}
         </Button>
         <Button
           onClick={sendPing}
-          disabled={status !== "connected"}
+          disabled={status !== "open"}
         >
           Ping
         </Button>
         <Button
           onClick={measureRtt}
-          disabled={status !== "connected"}
+          disabled={status !== "open"}
         >
           RTT
         </Button>
@@ -220,21 +226,17 @@ export default function PingView() {
       <span className="text-sm text-2">Plug the USB cable into the desktop and make sure its USB listener is enabled.</span>
       <div className="flex flex-wrap gap-2">
         <Button onClick={onUsbConnectClick}>
-          {status === "connecting"
-            ? "Cancel"
-            : status === "connected"
-              ? "Disconnect"
-              : "Connect"}
+          {connectLabel(status)}
         </Button>
         <Button
           onClick={sendPing}
-          disabled={status !== "connected"}
+          disabled={status !== "open"}
         >
           Ping
         </Button>
         <Button
           onClick={measureRtt}
-          disabled={status !== "connected"}
+          disabled={status !== "open"}
         >
           RTT
         </Button>

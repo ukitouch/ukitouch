@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createStore } from "../utils/store";
-import { Channel, ChannelReadyState } from ".";
+import { Channel, ChannelState } from ".";
 
 /** A peripheral advertising a BLE service. */
 export interface BtDevice {
@@ -95,8 +95,7 @@ function ensureChannelListeners(): Promise<void> {
   channelListenersReady = Promise.all([
     listen<BtChannelOpenEvent>("bt-channel-open", (e) => {
       const ch = new BtChannel(e.payload.channel_id, e.payload.label);
-      ch.readyState = "open";
-      ch.onopen?.(new Event("open"));
+      ch.setState("open");
       channels.set(ch.channelId, ch);
       incomingHandlers
         .get(e.payload.label)
@@ -155,8 +154,9 @@ function toBytes(
 class BtChannel implements Channel {
   readonly label: string;
   readonly channelId: number;
-  readyState: ChannelReadyState = "connecting";
+  channelState: ChannelState = "open";
   bufferedAmount: number = 0;
+  onStateChange: ((state: ChannelState) => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onclose: ((ev: Event) => void) | null = null;
   onopen: ((ev: Event) => void) | null = null;
@@ -178,11 +178,15 @@ class BtChannel implements Channel {
     );
   }
 
-  close(): void {
-    invoke("bt_close_channel", { channelId: this.channelId }).catch((e) =>
-      console.error("[bt] close failed", e)
-    );
-    this.readyState = "closed";
+  async close(): Promise<void> {
+    if (this.channelState === "idle") return;
+    this.setState("disconnecting");
+    try {
+      await invoke("bt_close_channel", { channelId: this.channelId });
+    } catch (e) {
+      console.error("[bt] close failed", e);
+    }
+    this.handleClose("user closed");
   }
 
   /**
@@ -208,12 +212,19 @@ class BtChannel implements Channel {
 
   /** Close the channel on the given transport-side reason. */
   handleClose(reason: string) {
-    this.readyState = "closed";
+    if (this.channelState === "idle") return;
+    this.setState("idle");
     this.onclose?.(
       new CustomEvent("close", {
         detail: { reason },
       })
     );
+  }
+
+  /** Move to a new state and notify the kernel. */
+  setState(next: ChannelState) {
+    this.channelState = next;
+    this.onStateChange?.(next);
   }
 }
 
@@ -238,8 +249,7 @@ export async function openBleChannel(
     dials.delete(label);
   }
   const ch = new BtChannel(channelId, label);
-  ch.readyState = "open";
-  ch.onopen?.(new Event("open"));
+  ch.setState("open");
   channels.set(channelId, ch);
   return ch;
 }

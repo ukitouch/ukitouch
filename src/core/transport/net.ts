@@ -12,7 +12,7 @@ import {
 } from "./peers";
 import { deviceUuid } from "../identity";
 import type { CoreProtocol } from "../db";
-import type { Channel, OpenSpec } from ".";
+import type { Channel, ChannelState, OpenSpec } from ".";
 import type { Disposable, HostInfo, NetContext as NetContext } from "../types";
 import { toDisposable } from "../types";
 
@@ -95,49 +95,122 @@ function attachHello(
  */
 export function makeContext(extId: string): NetContext {
   const subscriptions: Disposable[] = [];
+  let channel: Channel | null = null;
+  let state: ChannelState = "idle";
+  const listeners = new Set<(state: ChannelState) => void>();
+
+  /** Record a state transition and notify subscribers. */
+  const publish = (next: ChannelState) => {
+    state = next;
+    for (const l of listeners) l(next);
+  };
+
+  /** Bind a channel as this extension's current one. */
+  const bindChannel = (ch: Channel): Channel => {
+    channel = ch;
+    ch.onStateChange = (next) => {
+      if (channel === ch) {
+        publish(next);
+        if (next === "idle") channel = null;
+      }
+    };
+    publish(ch.channelState);
+    return ch;
+  };
+
+  // Each guard states why its state forbids the call.
+  const guard = {
+    openChannel: () => {
+      if (state === "connecting")
+        throw new Error("openChannel: already connecting");
+      if (state === "open")
+        throw new Error("openChannel: already connected, close it first");
+      if (state === "disconnecting")
+        throw new Error("openChannel: disconnecting in progress");
+    },
+    cancelOpenChannel: () => {
+      if (state !== "connecting")
+        throw new Error(`cancelOpenChannel: nothing to cancel (state "${state}")`);
+    },
+    bindPipe: () => {
+      if (state !== "open")
+        throw new Error(`bindPipe: channel is not open (state "${state}")`);
+    },
+    closeChannel: () => {
+      if (state === "disconnecting")
+        throw new Error("closeChannel: already closing");
+      if (state !== "open")
+        throw new Error(`closeChannel: no open channel (state "${state}")`);
+    },
+  };
+
   return {
     ...hostCapabilities,
     subscriptions,
+    get channelState() {
+      return state;
+    },
+    onStateChange: (handler) => {
+      listeners.add(handler);
+      return toDisposable(() => {
+        listeners.delete(handler);
+      });
+    },
     openChannel: async (request: OpenSpec) => {
+      guard.openChannel();
+      publish("connecting");
       const { transport } = request;
+      let open: Promise<Channel>;
       if (transport === "usb") {
-        return openUsbChannel(extId, request.device).then((ch) =>
-          attachHello(ch, "out", extId, "usb")
+        open = openUsbChannel(extId, request.device).then((ch) =>
+          bindChannel(attachHello(ch, "out", extId, "usb"))
         );
-      }
-      if (transport === "ble") {
-        return openBleChannel(extId, request.address).then(
-          (ch) => attachHello(ch, "out", extId, "ble")
+      } else if (transport === "ble") {
+        open = openBleChannel(extId, request.address).then((ch) =>
+          bindChannel(attachHello(ch, "out", extId, "ble"))
         );
-      }
-      if (transport !== "webrtc") {
-        return Promise.reject(
+      } else if (transport === "webrtc") {
+        open = openChannel(request.target, extId).then((ch) =>
+          bindChannel(attachHello(ch, "out", extId, "webrtc"))
+        );
+      } else {
+        open = Promise.reject(
           new Error(`transport not implemented: ${transport}`)
         );
       }
-      const { target } = request;
-      return openChannel(target, extId).then((ch) =>
-        attachHello(ch, "out", extId, "webrtc")
-      );
+      return open.catch((err) => {
+        if (state === "connecting") publish("idle");
+        throw err;
+      });
     },
     onChannel: (handler) => {
       const unsubs = [
-        onChannel(extId, (ch) => handler(attachHello(ch, "in", extId, "webrtc"))),
-        onUsbChannel(extId, (ch) => handler(attachHello(ch, "in", extId, "usb"))),
-        onBleChannel(extId, (ch) => handler(attachHello(ch, "in", extId, "ble"))),
+        onChannel(extId, (ch) => handler(bindChannel(attachHello(ch, "in", extId, "webrtc")))),
+        onUsbChannel(extId, (ch) => handler(bindChannel(attachHello(ch, "in", extId, "usb")))),
+        onBleChannel(extId, (ch) => handler(bindChannel(attachHello(ch, "in", extId, "ble")))),
       ];
       return toDisposable(() => {
         for (const unsub of unsubs) unsub();
       });
     },
-    bindPipe: (channel, addr) => {
-      if (!channel.bindPipe) {
+    bindPipe: (ch, addr) => {
+      guard.bindPipe();
+      if (ch !== channel) {
+        return Promise.reject(new Error("bindPipe: not the current channel"));
+      }
+      if (!ch.bindPipe) {
         return Promise.reject(new Error("this transport has no pipes"));
       }
-      return channel.bindPipe(addr);
+      return ch.bindPipe(addr);
     },
     cancelOpenChannel: async () => {
+      guard.cancelOpenChannel();
       await Promise.all([cancelConnection(extId), cancelBleConnection(extId)]);
+      if (state === "connecting") publish("idle");
+    },
+    closeChannel: async () => {
+      guard.closeChannel();
+      await channel?.close();
     },
     getKnownDevices: () => deviceStore.getSnapshot().devices,
     getPeerStatus: (target) => getPeerStatus(target, extId),

@@ -1,7 +1,7 @@
 import { Channel as IpcChannel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { deviceUuid, genTempId } from "../identity";
-import type { Channel, ChannelReadyState } from ".";
+import type { Channel, ChannelState } from ".";
 import { ensurePeerListeners, trackChannel, untrackChannel, beginDial, endDial, dialTarget } from "./peers";
 import { createStore } from "../utils/store";
 import { toDisposable, type Disposable } from "../types";
@@ -387,8 +387,9 @@ class WebRtcChannel implements Channel {
   readonly channelId: number;
   /** The uuid of the peer connection carrying this channel. */
   readonly peerId: string;
-  readyState: ChannelReadyState = "connecting";
+  channelState: ChannelState = "connecting";
   bufferedAmount: number = 0;
+  onStateChange: ((state: ChannelState) => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onclose: ((ev: Event) => void) | null = null;
   onopen: ((ev: Event) => void) | null = null;
@@ -431,12 +432,18 @@ class WebRtcChannel implements Channel {
     );
   }
 
-  close(): void {
+  async close(): Promise<void> {
+    if (this.channelState === "idle") return;
+    this.setState("disconnecting");
     this.unbindPipes();
-    invoke("webrtc_close_channel", {
-      channelId: this.channelId,
-    }).catch((e) => console.error("[webrtc] close failed", e));
-    this.readyState = "closed";
+    try {
+      await invoke("webrtc_close_channel", {
+        channelId: this.channelId,
+      });
+    } catch (e) {
+      console.error("[webrtc] close failed", e);
+    }
+    this.handleClose("user closed");
   }
 
   getRtt(): Promise<number | null> {
@@ -479,20 +486,27 @@ class WebRtcChannel implements Channel {
   }
 
   handleOpen(): void {
-    if (this.readyState === "closed") return;
-    this.readyState = "open";
+    if (this.channelState === "idle") return;
+    this.setState("open");
     this.onopen?.(new Event("open"));
   }
 
   /** Close the channel on the given transport-side reason. */
   handleClose(reason: string) {
+    if (this.channelState === "idle") return;
     this.unbindPipes();
-    this.readyState = "closed";
+    this.setState("idle");
     this.onclose?.(
       new CustomEvent("close", {
         detail: { reason },
       })
     );
+  }
+
+  /** Move to a new state and notify the kernel. */
+  setState(next: ChannelState) {
+    this.channelState = next;
+    this.onStateChange?.(next);
   }
 }
 
@@ -509,6 +523,7 @@ export async function openChannel(
     await invoke("webrtc_connect", { target: uuid });
     const channelId = await invoke<number>("webrtc_open_channel", { target: uuid, label });
     const ch = new WebRtcChannel(channelId, label, uuid);
+    ch.setState("open");
     channels.set(channelId, ch);
     trackChannel(uuid, channelId, label);
     return ch;

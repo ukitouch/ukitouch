@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createStore } from "../utils/store";
 import { toDisposable, type Disposable } from "../types";
-import { Channel, ChannelReadyState } from ".";
+import { Channel, ChannelState } from ".";
 
 export interface UsbDevice {
   serial: string,
@@ -47,8 +47,7 @@ function ensureListeners(): Promise<void> {
   listenersReady = Promise.all([
     listen<UsbChannelOpenEvent>("usb-channel-open", (e) => {
       const ch = new UsbChannel(e.payload.channel_id, e.payload.label);
-      ch.readyState = "open";
-      ch.onopen?.(new Event("open"));
+      ch.setState("open");
       channels.set(ch.channelId, ch);
       // Route by label (the dialing extension's id), unmatched labels stay inert.
       incomingHandlers.get(e.payload.label)?.forEach((h) => h(ch));
@@ -82,8 +81,9 @@ function toBytes(
 class UsbChannel implements Channel {
   readonly label: string;
   readonly channelId: number;
-  readyState: ChannelReadyState = "connecting";
+  channelState: ChannelState = "open";
   bufferedAmount: number = 0;
+  onStateChange: ((state: ChannelState) => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onclose: ((ev: Event) => void) | null = null;
   onopen: ((ev: Event) => void) | null = null;
@@ -107,12 +107,16 @@ class UsbChannel implements Channel {
     );
   }
 
-  close(): void {
+  async close(): Promise<void> {
+    if (this.channelState === "idle") return;
+    this.setState("disconnecting");
     this.unbindPipes();
-    invoke("usb_close_channel", { channelId: this.channelId }).catch((e) =>
-      console.error("[usb] close failed", e)
-    );
-    this.readyState = "closed";
+    try {
+      await invoke("usb_close_channel", { channelId: this.channelId });
+    } catch (e) {
+      console.error("[usb] close failed", e);
+    }
+    this.handleClose("user closed");
   }
 
   getRtt(): Promise<number | null> {
@@ -160,13 +164,20 @@ class UsbChannel implements Channel {
 
   /** Close the channel on the given transport-side reason. */
   handleClose(reason: string) {
+    if (this.channelState === "idle") return;
     this.unbindPipes();
-    this.readyState = "closed";
+    this.setState("idle");
     this.onclose?.(
       new CustomEvent("close", {
         detail: { reason },
       })
     );
+  }
+
+  /** Move to a new state and notify the kernel. */
+  setState(next: ChannelState) {
+    this.channelState = next;
+    this.onStateChange?.(next);
   }
 }
 
@@ -179,8 +190,7 @@ export async function openUsbChannel(
 
   const channelId = await invoke<number>("usb_open_channel", { serial: device?.serial, label });
   const ch = new UsbChannel(channelId, label);
-  ch.readyState = "open";
-  ch.onopen?.(new Event("open"));
+  ch.setState("open");
   channels.set(channelId, ch);
   return ch;
 }
