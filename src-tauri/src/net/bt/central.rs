@@ -141,6 +141,8 @@ async fn scan_loop(
                             if let Ok(mut bt) = ns.bt.lock() {
                                 bt.devices.remove(&address);
                             }
+                            let _ =
+                                app.emit("bt-scan-remove", json!({ "address": address }));
                         }
                         continue;
                     }
@@ -166,15 +168,15 @@ async fn scan_loop(
                     name: props.local_name.clone().or(props.advertisement_name.clone()),
                     rssi: props.rssi,
                 };
+
                 // record for dialing
                 if let Ok(mut bt) = ns.bt.lock() {
                     bt.devices.insert(dev.address.clone(), p.clone());
                 }
-                let fresh = !seen.contains_key(&dev.address);
+
+                // emit to frontend on new or changed
                 seen.insert(dev.address.clone(), dev.clone());
-                if fresh {
-                    let _ = app.emit("bt-scan-result", json!({ "device": dev }));
-                }
+                let _ = app.emit("bt-scan-result", json!({ "device": dev }));
             }
             _ = cancel.cancelled() => break,
         }
@@ -235,15 +237,13 @@ pub async fn bt_open_channel(
         bt.devices.get(&address).cloned()
     };
     let peripheral = match ensure_adapter(&ns).await {
-        Ok(_) => {
-            match found {
-                Some(p) => Ok(p),
-                None => {
-                    drop_pending(&ns, &address);
-                    return Err(format!("unkown peripheral {address}"));
-                }
+        Ok(_) => match found {
+            Some(p) => Ok(p),
+            None => {
+                drop_pending(&ns, &address);
+                return Err(format!("unkown peripheral {address}"));
             }
-        }
+        },
         Err(e) => {
             drop_pending(&ns, &address);
             return Err(e);

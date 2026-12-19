@@ -15,6 +15,10 @@ interface BtScanResultEvent {
   device: BtDevice;
 }
 
+interface BtScanRemoveEvent {
+  address: string;
+}
+
 //#region Discovery
 
 /** The running peripheral (advertising) round. */
@@ -48,13 +52,21 @@ let scanListenerReady: Promise<void> | null = null;
  */
 export async function startBleScan(): Promise<void> {
   if (!scanListenerReady) {
-    scanListenerReady = listen<BtScanResultEvent>("bt-scan-result", (e) => {
-      const { enabled, devices } = bleScanStore.get();
-      if (!enabled) return;
-      const next = devices.filter((d) => d.address !== e.payload.device.address);
-      next.push(e.payload.device);
-      bleScanStore.set({ devices: next });
-    }).then(() => { });
+    scanListenerReady = Promise.all([
+      listen<BtScanResultEvent>("bt-scan-result", (e) => {
+        const { enabled, devices } = bleScanStore.get();
+        if (!enabled) return;
+        const next = devices.filter((d) => d.address !== e.payload.device.address);
+        next.push(e.payload.device);
+        bleScanStore.set({ devices: next });
+      }),
+      listen<BtScanRemoveEvent>("bt-scan-remove", (e) => {
+        const { devices } = bleScanStore.get();
+        bleScanStore.set({
+          devices: devices.filter((d) => d.address !== e.payload.address),
+        });
+      }),
+    ]).then(() => { });
   }
 
   await scanListenerReady;
