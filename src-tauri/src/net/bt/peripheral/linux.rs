@@ -194,10 +194,11 @@ async fn serve() -> Result<LinuxPeripheral, String> {
                             None => std::future::pending().await,
                         }
                     } => {
-                        if let Ok(bytes) = bytes {
-                            push_inbound(bytes);
-                        }
+                        match bytes {
+                            Ok(bytes) if !bytes.is_empty() => push_inbound(bytes),
                         // write session over, the next Write request brings a new reader
+                            _ => reader = None,
+                        }
                     }
                     _ = cancel.cancelled() => break,
                 }
