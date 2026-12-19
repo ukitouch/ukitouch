@@ -122,8 +122,30 @@ async fn scan_loop(
     let mut events = events;
     let mut seen: HashMap<String, BtDevice> = HashMap::new();
 
+    // A device that stops being reported (went away without a disconnect event)
+    // is dropped after a while
+    let mut last_seen: HashMap<String, std::time::Instant> = HashMap::new();
+    let expire_after = std::time::Duration::from_secs(10);
+    let mut sweep = tokio::time::interval(std::time::Duration::from_secs(5));
+
     loop {
         tokio::select! {
+            _ = sweep.tick() => {
+                let now = std::time::Instant::now();
+                let stale: Vec<String> = last_seen
+                    .iter()
+                    .filter(|(_, t)| now.duration_since(**t) > expire_after)
+                    .map(|(a, _)| a.clone())
+                    .collect();
+                for address in stale {
+                    last_seen.remove(&address);
+                    seen.remove(&address);
+                    if let Ok(mut bt) = ns.bt.lock() {
+                        bt.devices.remove(&address);
+                    }
+                    let _ = app.emit("bt-scan-remove", json!({ "address": address }));
+                }
+            }
             event = events.next() => {
                 let Some(event) = event else { break };
                 let id = match event {
@@ -173,6 +195,7 @@ async fn scan_loop(
                 if let Ok(mut bt) = ns.bt.lock() {
                     bt.devices.insert(dev.address.clone(), p.clone());
                 }
+                last_seen.insert(dev.address.clone(), std::time::Instant::now());
 
                 // emit to frontend on new or changed
                 seen.insert(dev.address.clone(), dev.clone());
