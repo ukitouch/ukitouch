@@ -26,6 +26,7 @@ import {
   usbStore,
   getHostInfo,
   UsbDevice,
+  showToast,
 } from "@ukitouch/extension";
 
 type Mode = "webrtc" | "usb" | "ble";
@@ -100,6 +101,7 @@ export default function PingView() {
       else await startBleScan();
     } catch (e) {
       console.error("[ping] ble scan toggle failed", e);
+      showToast(`Scan error: ${String(e)}`, "error");
     }
   }
 

@@ -12,10 +12,16 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "android")]
+use tauri::plugin::PluginHandle;
+
+#[cfg(target_os = "android")]
+static BLE_HANDLE: std::sync::OnceLock<PluginHandle<tauri::Wry>> = std::sync::OnceLock::new();
+
 #[derive(Default)]
 pub(crate) struct BlePeripheral {
     #[cfg(target_os = "android")]
-    handle: Option<tauri::plugin::PluginHandle<tauri::Wry>>,
+    handle: Option<PluginHandle<tauri::Wry>>,
 }
 
 /// The inbound write queue, set up at app startup.
@@ -28,10 +34,11 @@ pub fn init() -> TauriPlugin<tauri::Wry> {
         .setup(|app, api| {
             #[cfg(target_os = "android")]
             {
+                let handle =
+                    api.register_android_plugin("com.syome.ukitouch", "BlePeripheralPlugin")?;
+                let _ = BLE_HANDLE.set(handle.clone());
                 app.manage(BlePeripheral {
-                    handle: Some(
-                        api.register_android_plugin("com.syome.ukitouch", "BlePeripheralPlugin")?,
-                    ),
+                    handle: Some(handle),
                 });
             }
             #[cfg(not(target_os = "android"))]
@@ -45,7 +52,12 @@ pub fn init() -> TauriPlugin<tauri::Wry> {
 #[tauri::command]
 pub async fn ble_peripheral_start(state: State<'_, BlePeripheral>) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    return android::start(state).await;
+    {
+        if !ble_is_on().await? {
+            return Err("bluetooth is off".into());
+        }
+        return android::start(state).await;
+    }
     #[cfg(target_os = "linux")]
     {
         let _ = &state;
@@ -53,6 +65,18 @@ pub async fn ble_peripheral_start(state: State<'_, BlePeripheral>) -> Result<(),
     }
     #[cfg(windows)]
     return windows::start();
+}
+
+/// Check if bluetooth is on.
+#[cfg(target_os = "android")]
+pub(crate) async fn ble_is_on() -> Result<bool, String> {
+    let Some(handle) = BLE_HANDLE.get() else {
+        return Err("ble plugin not ready".into());
+    };
+    handle
+        .run_mobile_plugin_async::<bool>("isBluetoothOn", serde_json::json!({}))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Stop advertising and close the GATT server.

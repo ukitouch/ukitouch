@@ -6,6 +6,7 @@ import { SettingRow } from "../components/SettingRow";
 import { Select } from "../components/Select";
 import { Toggle } from "../components/Toggle";
 import { toggleUsbListener, usbListenerStore, type UsbListenerMode } from "../core/transport/usb";
+import { showToast } from "../components/Toast";
 import {
   startBleAdvertise,
   stopBleAdvertise,
@@ -132,8 +133,6 @@ function HomePage() {
 
 /**
  * BLE peripheral advertising toggle.
- * 
- * TODO: error handling such as system bluetooth doesn't enable
  */
 function BleAdvertiseSection() {
   const enabled = useSyncExternalStore(
@@ -150,6 +149,7 @@ function BleAdvertiseSection() {
       else await stopBleAdvertise();
     } catch (e) {
       console.error("[bt] advertise toggle failed", e);
+      showToast(`Advertising error: ${String(e)}`, "error");
     } finally {
       window.setTimeout(() => setToggling(false), 500);
     }
