@@ -127,7 +127,7 @@ export function cancelConnect(): void {
 /** Close the active channel and reset. */
 export function disconnect(): void {
   if (!ctxRef) return;
-  log("disconnected");
+  log("disconnecting...");
   void ctxRef.closeChannel().catch((e) => log(`close failed: ${String(e)}`));
 }
 
