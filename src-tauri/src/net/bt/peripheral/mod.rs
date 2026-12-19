@@ -15,6 +15,7 @@ mod windows;
 #[cfg(target_os = "android")]
 use tauri::plugin::PluginHandle;
 
+/// TODO: dirty constant, should be optimized
 #[cfg(target_os = "android")]
 static BLE_HANDLE: std::sync::OnceLock<PluginHandle<tauri::Wry>> = std::sync::OnceLock::new();
 
@@ -68,6 +69,8 @@ pub async fn ble_peripheral_start(state: State<'_, BlePeripheral>) -> Result<(),
 }
 
 /// Check if bluetooth is on.
+/// 
+/// TODO: should not be here
 #[cfg(target_os = "android")]
 pub(crate) async fn ble_is_on() -> Result<bool, String> {
     let Some(handle) = BLE_HANDLE.get() else {
