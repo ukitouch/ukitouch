@@ -230,10 +230,13 @@ pub async fn bt_open_channel(
     }
 
     // get peripheral
+    let found = {
+        let bt = ns.bt.lock().map_err(|e| e.to_string())?;
+        bt.devices.get(&address).cloned()
+    };
     let peripheral = match ensure_adapter(&ns).await {
         Ok(_) => {
-            let bt = ns.bt.lock().map_err(|e| e.to_string())?;
-            match bt.devices.get(&address).cloned() {
+            match found {
                 Some(p) => Ok(p),
                 None => {
                     drop_pending(&ns, &address);
