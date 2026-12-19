@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use btleplug::api::Peripheral;
 use btleplug::platform::{Adapter, Peripheral as BPeripheral};
-use tauri::State;
+use tauri::{Manager, State};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -92,6 +92,21 @@ pub fn set_net_state(ns: Arc<crate::net::state::NetState>) {
 /// The app-global state, if it has been recorded.
 pub fn net_state() -> Option<Arc<crate::net::state::NetState>> {
     NET_STATE.get().cloned()
+}
+
+/// Check if bluetooth is on, via the local Android `BlePeripheralPlugin`.
+#[cfg(target_os = "android")]
+pub(crate) async fn ble_is_on() -> Result<bool, String> {
+    let ns = net_state().ok_or("ble plugin not ready")?;
+    let handle = ns
+        .app
+        .try_state::<peripheral::BlePeripheral>()
+        .and_then(|p| p.handle.clone())
+        .ok_or("ble peripheral plugin not registered")?;
+    handle
+        .run_mobile_plugin_async::<bool>("isBluetoothOn", serde_json::json!({}))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Pull one frame out of the reassembly buffer if one is complete.

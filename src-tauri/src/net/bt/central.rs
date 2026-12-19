@@ -77,7 +77,7 @@ pub async fn bt_scan_start(
 
     let adapter = ensure_adapter(&ns).await?;
     #[cfg(target_os = "android")]
-    if !crate::net::bt::peripheral::ble_is_on().await? {
+    if !super::ble_is_on().await? {
         return Err("bluetooth is off".into());
     }
     if let Ok(CentralState::PoweredOff) = adapter.adapter_state().await {
