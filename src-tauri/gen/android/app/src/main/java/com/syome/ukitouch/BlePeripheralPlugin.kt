@@ -57,6 +57,16 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
   external fun nativeWrite(value: ByteArray)
   external fun nativeConnectionState(connected: Int)
 
+  /** Whether the system bluetooth is on. */
+  @Command
+  @SuppressLint("MissingPermission")
+  fun isOn(invoke: Invoke) {
+    val bluetoothManager =
+      activity.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+    val adapter = bluetoothManager.adapter
+    invoke.resolveObject(adapter != null && adapter.state == BluetoothAdapter.STATE_ON)
+  }
+
   @Command
   @SuppressLint("MissingPermission")
   fun start(invoke: Invoke) {

@@ -106,10 +106,16 @@ async fn close_inbound_local() {
 
 /// Advertise the UART service and serve the GATT application.
 async fn serve() -> Result<LinuxPeripheral, String> {
-    let err = |e: bluer::Error| e.to_string();
+    let err = |e: bluer::Error| match e.kind {
+        bluer::ErrorKind::NotReady => "bluetooth is off".to_string(),
+        other => other.to_string(),
+    };
 
     let session = Session::new().await.map_err(err)?;
     let adapter = session.default_adapter().await.map_err(err)?;
+    if !adapter.is_powered().await.map_err(err)? {
+        return Err("bluetooth is off".to_string());
+    }
     adapter.set_powered(true).await.map_err(err)?;
 
     let agent = Agent {

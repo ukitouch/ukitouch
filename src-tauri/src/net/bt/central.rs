@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use btleplug::api::{
-    Central, CentralEvent, CharPropFlags, Characteristic, Manager as _, Peripheral, ScanFilter,
-    ValueNotification, WriteType,
+    Central, CentralEvent, CentralState, CharPropFlags, Characteristic, Manager as _, Peripheral,
+    ScanFilter, ValueNotification, WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral as BPeripheral};
 use futures_util::StreamExt;
@@ -76,12 +76,23 @@ pub async fn bt_scan_start(
     }
 
     let adapter = ensure_adapter(&ns).await?;
-    adapter
+    #[cfg(target_os = "android")]
+    if !crate::net::bt::peripheral::ble_is_on().await {
+        return Err("bluetooth is off".into());
+    }
+    if let Ok(CentralState::PoweredOff) = adapter.adapter_state().await {
+        return Err("bluetooth is off".into());
+    }
+    match adapter
         .start_scan(ScanFilter {
             services: vec![Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?],
         })
         .await
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(()) => {}
+        Err(btleplug::Error::NoAdapterAvailable) => return Err("bluetooth is off".into()),
+        Err(e) => return Err(e.to_string()),
+    }
 
     // scan task
     let cancel = CancellationToken::new();
