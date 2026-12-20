@@ -3,6 +3,11 @@ package com.syome.ukitouch
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import app.tauri.annotation.Command
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGattCharacteristic
@@ -17,11 +22,7 @@ import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import app.tauri.annotation.Command
+import android.location.LocationManager
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.Logger
@@ -169,6 +170,40 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
     startAdvertising(adapter, serviceUuid)
 
     invoke.resolve()
+  }
+
+  /**
+   * Make sure the system location for BLE scanning is available.
+   *
+   * Only Android 12- needs.
+   */
+  @Command
+  fun ensureScanPermission(invoke: Invoke) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      invoke.resolve()
+      return
+    }
+    val locationService =
+      activity.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    @Suppress("DEPRECATION") val providerEnabled =
+      listOf(
+        LocationManager.GPS_PROVIDER,
+        LocationManager.NETWORK_PROVIDER,
+        LocationManager.PASSIVE_PROVIDER,
+      ).any { locationService.isProviderEnabled(it) }
+    if (!providerEnabled) {
+      invoke.reject("system location is needed for this device")
+      return
+    }
+    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) ==
+      PackageManager.PERMISSION_GRANTED
+    ) {
+      invoke.resolve()
+      return
+    }
+    ActivityCompat.requestPermissions(activity, blePermissions(), 0x81)
+    // The request runs async, the next scan attempt re-checks the grant.
+    invoke.reject("location permission is needed for this device")
   }
 
   @Command

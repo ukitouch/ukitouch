@@ -75,11 +75,15 @@ pub async fn bt_scan_start(
         }
     }
 
-    let adapter = ensure_adapter(&ns).await?;
     #[cfg(target_os = "android")]
     if !super::ble_is_on().await? {
         return Err("bluetooth is off".into());
     }
+
+    #[cfg(target_os = "android")]
+    super::ensure_scan_permission().await?;
+
+    let adapter = ensure_adapter(&ns).await?;
     if let Ok(CentralState::PoweredOff) = adapter.adapter_state().await {
         return Err("bluetooth is off".into());
     }
@@ -246,6 +250,16 @@ pub async fn bt_open_channel(
 ) -> Result<u64, String> {
     let ns: Arc<crate::net::state::NetState> = state.inner().clone();
     let service = Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "android")]
+    if !super::ble_is_on().await? {
+        return Err("bluetooth is off".into());
+    }
+
+    let adapter = ensure_adapter(&ns).await?;
+    if let Ok(CentralState::PoweredOff) = adapter.adapter_state().await {
+        return Err("bluetooth is off".into());
+    }
 
     let cancel = CancellationToken::new();
     let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();

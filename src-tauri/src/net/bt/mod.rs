@@ -99,7 +99,7 @@ pub fn net_state() -> Option<Arc<crate::net::state::NetState>> {
     NET_STATE.get().cloned()
 }
 
-/// Check if bluetooth is on, via the local Android `BlePeripheralPlugin`.
+/// Check if bluetooth is on.
 #[cfg(target_os = "android")]
 pub(crate) async fn ble_is_on() -> Result<bool, String> {
     use tauri::Manager;
@@ -111,6 +111,24 @@ pub(crate) async fn ble_is_on() -> Result<bool, String> {
         .ok_or("ble peripheral plugin not registered")?;
     handle
         .run_mobile_plugin_async::<bool>("isBluetoothOn", serde_json::json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Ensure the scan permission on Android.
+///
+/// Below Android 12 the location permission gates BLE scanning.
+#[cfg(target_os = "android")]
+pub(crate) async fn ensure_scan_permission() -> Result<(), String> {
+    use tauri::Manager;
+    let ns = net_state().ok_or("ble plugin not ready")?;
+    let handle = ns
+        .app
+        .try_state::<peripheral::BlePeripheral>()
+        .and_then(|p| p.handle.clone())
+        .ok_or("ble peripheral plugin not registered")?;
+    handle
+        .run_mobile_plugin_async::<()>("ensureScanPermission", serde_json::json!({}))
         .await
         .map_err(|e| e.to_string())
 }
