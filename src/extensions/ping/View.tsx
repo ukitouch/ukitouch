@@ -129,7 +129,7 @@ export default function PingView() {
         )}
         {bleScan.devices.length === 0 && (
           <p className="text-xs text-3">
-            No BLE devices, scan first.
+            No BLE devices detected.
           </p>
         )}
         <Button onClick={() => void onBleScanToggle()}>
@@ -144,7 +144,7 @@ export default function PingView() {
             else if (status === "open") disconnect();
             else if (bleDevice) void openBlePingChannel(bleDevice);
           }}
-          disabled={(status === "idle" && !bleDevice) || status === "disconnecting" || bleScan.devices.length === 0}
+          disabled={status === "disconnecting" || (status === "idle" && !bleDevice)}
         >
           {connectLabel(status)}
         </Button>
