@@ -201,11 +201,10 @@ class BtChannel implements Channel {
     this.handleClose("user closed");
   }
 
-  /**
-   * TODO: not implemented yet
-   */
   getRtt(): Promise<number | null> {
-    return Promise.resolve(null);
+    return invoke<number | null>("channel_rtt", {
+      channel: { kind: "bt", channelId: this.channelId },
+    });
   }
 
   /**

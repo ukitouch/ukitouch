@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    frame, take_frame, BtChannel, ScanState, FRAME_OVERHEAD, KIND_BYE, KIND_HELLO, KIND_TEXT,
-    UART_SERVICE,
+    frame, take_frame, BtChannel, ScanState, FRAME_OVERHEAD, KIND_BYE, KIND_HELLO, KIND_RTT,
+    KIND_TEXT, UART_SERVICE,
 };
 
 use super::close_channel;
@@ -337,6 +337,13 @@ pub async fn bt_open_channel(
         id
     };
 
+    // Round-trip probing runs alongside the writer and reader.
+    {
+        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
+        bt.probes.insert(channel_id, super::probe::State::default());
+    }
+    tokio::spawn(super::probe::run(ns.clone(), channel_id));
+
     // Handshake: the first frame includes the channel label(extension id).
     if let Some(c) = &pair.write {
         let hello = frame(KIND_HELLO, label.as_bytes());
@@ -400,6 +407,10 @@ pub async fn bt_open_channel(
                             // the peer is closing, release the link
                             bye = true;
                             break;
+                        }
+                        if kind == KIND_RTT {
+                            super::probe::handle(&rns, channel_id, &payload).await;
+                            continue;
                         }
                         let _ = rapp.emit(
                             "bt-channel-data",

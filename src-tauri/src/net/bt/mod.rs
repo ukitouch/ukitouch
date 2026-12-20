@@ -2,6 +2,7 @@
 
 pub mod central;
 pub mod peripheral;
+pub mod probe;
 
 #[cfg(target_os = "android")]
 pub mod jni;
@@ -23,6 +24,8 @@ const KIND_TEXT: u8 = 1;
 const KIND_HELLO: u8 = 2;
 /// Kind byte of a disconnect notification.
 const KIND_BYE: u8 = 3;
+/// Kind byte of an RTT probe, see [`probe`].
+pub(super) const KIND_RTT: u8 = 4;
 
 /// The UART service both BLE roles use.
 pub(super) const UART_SERVICE: &str = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E";
@@ -58,6 +61,8 @@ pub struct BtState {
     pub next_channel_id: u64,
     /// address -> peripheral.
     pub devices: HashMap<String, BPeripheral>,
+    /// Round-trip probing of each open channel, keyed by channel id.
+    pub probes: HashMap<u64, probe::State>,
     /// Running scan round, `None` when not scanning.
     pub scan: Option<ScanState>,
     /// In-progress `bt_open_channel` calls, keyed by address.
@@ -142,6 +147,7 @@ pub(crate) async fn close_channel(
 
     let ch = {
         let Ok(mut bt) = ns.bt.lock() else { return };
+        bt.probes.remove(&channel_id);
         bt.channels.remove(&channel_id)
     };
     let Some(ch) = ch else { return };

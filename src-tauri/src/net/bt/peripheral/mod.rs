@@ -165,6 +165,10 @@ pub(crate) fn open_inbound_channel(
     });
     bt.channels.insert(channel_id, ch.clone());
 
+    // Round-trip probing runs alongside the writer.
+    bt.probes.insert(channel_id, super::probe::State::default());
+    tokio::spawn(super::probe::run(ns.clone(), channel_id));
+
     // Writer: frames go back out as GATT notifications.
     let wcancel = cancel.clone();
     #[cfg(target_os = "android")]
@@ -202,7 +206,7 @@ pub(crate) fn feed_inbound(
     use serde_json::json;
     use tauri::Emitter;
 
-    use super::{take_frame, KIND_BYE, KIND_HELLO, KIND_TEXT};
+    use super::{take_frame, KIND_BYE, KIND_HELLO, KIND_RTT, KIND_TEXT};
 
     let mut buf = std::mem::take(&mut bt.inbound_buf);
     buf.extend_from_slice(bytes);
@@ -242,6 +246,21 @@ pub(crate) fn feed_inbound(
                         return;
                     }
                 },
+            }
+            continue;
+        }
+
+        if kind == KIND_RTT {
+            let cid = owner
+                .as_ref()
+                .and_then(|id| bt.channels.iter().find(|(_, c)| c.ext_id == *id))
+                .map(|(cid, _)| *cid);
+            if let Some(cid) = cid {
+                let rns = ns.clone();
+                let rpayload = payload.clone();
+                tauri::async_runtime::spawn(async move {
+                    super::probe::handle(&rns, cid, &rpayload).await;
+                });
             }
             continue;
         }
