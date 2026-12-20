@@ -52,6 +52,7 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
   private var server: BluetoothGattServer? = null
   private var advertiser: BluetoothLeAdvertiser? = null
   private var advCallback: AdvertiseCallback? = null
+  private var negotiatedMtu: Int = 23
 
   /** Inbound writes and connection events, straight into the Rust bt layer. */
   external fun nativeWrite(value: ByteArray)
@@ -120,6 +121,10 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
         if (responseNeeded) {
           server?.sendResponse(device, requestId, 0, offset, null)
         }
+      }
+
+      override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+        negotiatedMtu = mtu
       }
 
       override fun onConnectionStateChange(
@@ -206,16 +211,11 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
     val char = srv.getService(UART_SERVICE)?.getCharacteristic(UART_RX)
     if (char == null) { invoke.reject("no rx characteristic"); return }
     // one notify carries at most mtu - 3 bytes, chunk the frame
-    val payloadMtu = try {
-      (device.mtu - 3).toLong()
-    } catch (_: Exception) {
-      20L // default ATT MTU of 23 before getMtu is available
-    }.coerceAtLeast(20)
-    char.value = bytes
+    val payloadMtu = (negotiatedMtu - 3).coerceIn(20, 512)
     var ok = true
     var offset = 0
     while (offset < bytes.size) {
-      val end = minOf(offset + payloadMtu, bytes.size).toInt()
+      val end = minOf(offset + payloadMtu, bytes.size)
       char.value = bytes.copyOfRange(offset, end)
       ok = srv.notifyCharacteristicChanged(device, char, false)
       if (!ok) break
