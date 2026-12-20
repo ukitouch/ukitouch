@@ -61,6 +61,18 @@ export default function PingView() {
     () => usbStore.get().devices
   );
 
+  // drop the selection when the picked device goes away
+  useEffect(() => {
+    if (bleDevice && !bleScan.devices.some((d) => d.address === bleDevice.address)) {
+      setBleDevice(null);
+    }
+  }, [bleScan.devices, bleDevice]);
+  useEffect(() => {
+    if (usbDevice && !usbDevices.some((d) => d.serial === usbDevice.serial)) {
+      setUsbDevice(null);
+    }
+  }, [usbDevices, usbDevice]);
+
   const [platform, setPlatform] = useState<Platform | null>(null);
   const isDesktop = platform === "windows" || platform === "linux";
 
@@ -105,20 +117,26 @@ export default function PingView() {
     }
   }
 
-  /**
-   * TODO: ping btn
-   */
   const ble = (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <BleDeviceSelect
-          devices={bleScan.devices}
-          value={bleDevice?.address}
-          onChange={setBleDevice}
-        />
+        {bleScan.devices.length > 0 && (
+          <BleDeviceSelect
+            devices={bleScan.devices}
+            value={bleDevice?.address}
+            onChange={setBleDevice}
+          />
+        )}
+        {bleScan.devices.length === 0 && (
+          <p className="text-xs text-3">
+            No BLE devices, scan first.
+          </p>
+        )}
         <Button onClick={() => void onBleScanToggle()}>
           {bleScan.enabled ? "Stop scan" : "Scan"}
         </Button>
+      </div>
+      <div className="flex flex-wrap gap-2">
         <Button
           onClick={() => {
             if (status === "disconnecting") return;
@@ -126,9 +144,21 @@ export default function PingView() {
             else if (status === "open") disconnect();
             else if (bleDevice) void openBlePingChannel(bleDevice);
           }}
-          disabled={(status === "idle" && !bleDevice) || status === "disconnecting"}
+          disabled={(status === "idle" && !bleDevice) || status === "disconnecting" || bleScan.devices.length === 0}
         >
           {connectLabel(status)}
+        </Button>
+        <Button
+          onClick={sendPing}
+          disabled={status !== "open"}
+        >
+          Ping
+        </Button>
+        <Button
+          onClick={measureRtt}
+          disabled={status !== "open"}
+        >
+          RTT
         </Button>
       </div>
     </div>
