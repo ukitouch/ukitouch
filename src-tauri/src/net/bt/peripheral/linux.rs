@@ -219,11 +219,13 @@ async fn serve() -> Result<LinuxPeripheral, String> {
             let mut tx_ctrl = tx_ctrl;
             let mut notify_rx = notify_rx;
             let mut writer: Option<bluer::gatt::CharacteristicWriter> = None;
-            let mtu = 23;
+            // the negotiated MTU, set when the notify session opens
+            let mut mtu = 23;
             loop {
                 tokio::select! {
                     evt = tx_ctrl.next() => {
                         if let Some(CharacteristicControlEvent::Notify(w)) = evt {
+                            mtu = w.mtu();
                             writer = Some(w);
                         }
                     }

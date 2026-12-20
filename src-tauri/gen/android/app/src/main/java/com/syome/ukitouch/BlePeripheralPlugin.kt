@@ -205,8 +205,22 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
 
     val char = srv.getService(UART_SERVICE)?.getCharacteristic(UART_RX)
     if (char == null) { invoke.reject("no rx characteristic"); return }
+    // one notify carries at most mtu - 3 bytes, chunk the frame
+    val payloadMtu = try {
+      (device.mtu - 3).toLong()
+    } catch (_: Exception) {
+      20L // default ATT MTU of 23 before getMtu is available
+    }.coerceAtLeast(20)
     char.value = bytes
-    val ok = srv.notifyCharacteristicChanged(device, char, false)
+    var ok = true
+    var offset = 0
+    while (offset < bytes.size) {
+      val end = minOf(offset + payloadMtu, bytes.size).toInt()
+      char.value = bytes.copyOfRange(offset, end)
+      ok = srv.notifyCharacteristicChanged(device, char, false)
+      if (!ok) break
+      offset = end
+    }
     if (ok) invoke.resolve() else invoke.reject("notify failed")
   }
 
