@@ -5,6 +5,11 @@ use tauri::{Manager, State};
 
 use super::UART_SERVICE;
 
+#[cfg(any(target_os = "linux", windows))]
+pub(super) const UART_TX: &str = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E";
+#[cfg(any(target_os = "linux", windows))]
+pub(super) const UART_RX: &str = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E";
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "linux")]
@@ -60,7 +65,10 @@ pub async fn ble_peripheral_start(state: State<'_, BlePeripheral>) -> Result<(),
         linux::start().await
     }
     #[cfg(windows)]
-    return windows::start();
+    {
+        let _ = &state;
+        return windows::start().await;
+    }
 }
 
 /// Stop advertising and close the GATT server.
@@ -75,7 +83,10 @@ pub async fn ble_peripheral_stop(state: State<'_, BlePeripheral>) -> Result<(), 
         Ok(())
     }
     #[cfg(windows)]
-    return windows::stop();
+    {
+        let _ = &state;
+        return windows::stop();
+    }
 }
 
 /// Queue one raw write from the peripheral's GATT server for routing.
@@ -98,6 +109,8 @@ pub(crate) async fn close_inbound_channel(
     let r = android::notify(&ns.app, &f).await;
     #[cfg(target_os = "linux")]
     let r = linux::notify(&f);
+    #[cfg(windows)]
+    let r = windows::notify(&f);
     if let Err(e) = r {
         eprintln!("[bt] bye failed: {e}");
     }
@@ -182,6 +195,8 @@ pub(crate) fn open_inbound_channel(
             let r = android::notify(&wapp, &f).await;
             #[cfg(target_os = "linux")]
             let r = linux::notify(&f);
+            #[cfg(windows)]
+            let r = windows::notify(&f);
             if let Err(e) = r {
                 eprintln!("[bt] notify failed: {e}");
                 break;
@@ -194,6 +209,31 @@ pub(crate) fn open_inbound_channel(
         json!({ "channel_id": channel_id, "label": label }),
     );
     Ok(channel_id)
+}
+
+/// Close the current inbound channel when the platform notices the
+/// central disconnected.
+#[cfg(any(target_os = "linux", windows))]
+pub(super) async fn close_inbound_local() {
+    let Some(ns) = super::net_state() else {
+        return;
+    };
+    let channel_id = {
+        let Ok(mut bt) = ns.bt.lock() else { return };
+        let Some(owner) = bt.inbound_owner.take() else {
+            bt.inbound_buf.clear();
+            return;
+        };
+        let id = bt
+            .channels
+            .iter()
+            .find(|(_, c)| c.ext_id == owner)
+            .map(|(id, _)| *id);
+        bt.inbound_buf.clear();
+        id
+    };
+    let Some(channel_id) = channel_id else { return };
+    super::close_channel(&ns, channel_id, "peer disconnected").await;
 }
 
 /// Feed the central's raw write bytes into the inbound routing.

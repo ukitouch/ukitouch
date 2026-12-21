@@ -143,14 +143,14 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
       BluetoothGattService.SERVICE_TYPE_PRIMARY
     )
 
-    // Desktop writes here, the page receives the bytes.
+    // write characteristic for frames from the central
     val tx = BluetoothGattCharacteristic(
       UART_TX,
       BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
       BluetoothGattCharacteristic.PERMISSION_WRITE
     )
 
-    // The page notifies here, the desktop receives.
+    // notify characteristic for frames sent to the central
     val rx = BluetoothGattCharacteristic(
       UART_RX,
       BluetoothGattCharacteristic.PROPERTY_NOTIFY,

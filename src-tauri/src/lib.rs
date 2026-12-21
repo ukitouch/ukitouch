@@ -69,14 +69,12 @@ pub fn run() {
         .setup(|app| {
             let net_state = Arc::new(NetState::new(app.handle().clone()));
             app.manage(net_state.clone());
-            // Hand the state to the platform BLE roles.
-            #[cfg(any(target_os = "android", target_os = "linux"))]
-            {
-                net::bt::set_net_state(net_state.clone());
-                tauri::async_runtime::spawn(async move {
-                    net::bt::peripheral::start_inbound_queue(net_state);
-                });
-            }
+
+            // state and queue for ble
+            net::bt::set_net_state(net_state.clone());
+            tauri::async_runtime::spawn(async move {
+                net::bt::peripheral::start_inbound_queue(net_state);
+            });
             app.manage(PipeState::default());
             app.manage(ExtensionHost::default());
 

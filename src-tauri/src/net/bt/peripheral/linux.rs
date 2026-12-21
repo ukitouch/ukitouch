@@ -14,11 +14,8 @@ use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::UART_SERVICE;
+use super::{UART_RX, UART_SERVICE, UART_TX};
 use crate::net::bt::peripheral::push_inbound;
-
-const UART_TX: &str = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E";
-const UART_RX: &str = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E";
 
 /// The live bluer role. Dropping the handles stops
 /// advertising, unregisters the GATT application and the agent.
@@ -41,7 +38,7 @@ pub(super) static LINUX: std::sync::Mutex<Option<LinuxPeripheral>> = std::sync::
 
 /// Start advertising if not already, storing the running role.
 pub(super) async fn start() -> Result<(), String> {
-    if is_running() {
+    if LINUX.lock().map(|g| g.is_some()).unwrap_or(false) {
         return Ok(());
     }
     let p = serve().await?;
@@ -60,11 +57,6 @@ pub(super) fn stop() {
     }
 }
 
-/// Whether the role is running.
-fn is_running() -> bool {
-    LINUX.lock().map(|g| g.is_some()).unwrap_or(false)
-}
-
 /// Notify one frame on the TX characteristic.
 pub(super) fn notify(frame: &[u8]) -> Result<(), String> {
     let tx = LINUX
@@ -76,32 +68,6 @@ pub(super) fn notify(frame: &[u8]) -> Result<(), String> {
         .clone();
     tx.send(frame.to_vec())
         .map_err(|_| "notify task is gone".to_string())
-}
-
-/// The channel id of the current inbound owner, if any.
-fn inbound_channel_id(bt: &super::super::BtState) -> Option<u64> {
-    let owner = bt.inbound_owner.as_ref()?;
-    bt.channels
-        .iter()
-        .find(|(_, c)| &c.ext_id == owner)
-        .map(|(id, _)| *id)
-}
-
-/// Close the current inbound channel when the platform notices the
-/// central disconnected.
-async fn close_inbound_local() {
-    let Some(ns) = crate::net::bt::net_state() else {
-        return;
-    };
-    let channel_id = {
-        let Ok(mut bt) = ns.bt.lock() else { return };
-        let id = inbound_channel_id(&bt);
-        bt.inbound_owner = None;
-        bt.inbound_buf.clear();
-        id
-    };
-    let Some(channel_id) = channel_id else { return };
-    super::super::close_channel(&ns, channel_id, "peer disconnected").await;
 }
 
 /// Advertise the UART service and serve the GATT application.
@@ -147,7 +113,7 @@ async fn serve() -> Result<LinuxPeripheral, String> {
             uuid: Uuid::parse_str(UART_SERVICE).map_err(|e| e.to_string())?,
             primary: true,
             characteristics: vec![
-                // The central writes here, feeding the inbound routing.
+                // write characteristic for frames from the central
                 Characteristic {
                     uuid: Uuid::parse_str(UART_TX).map_err(|e| e.to_string())?,
                     write: Some(CharacteristicWrite {
@@ -159,7 +125,7 @@ async fn serve() -> Result<LinuxPeripheral, String> {
                     control_handle: rx_handle,
                     ..Default::default()
                 },
-                // The page notifies here, the central receives.
+                // notify characteristic for frames sent to the central
                 Characteristic {
                     uuid: Uuid::parse_str(UART_RX).map_err(|e| e.to_string())?,
                     notify: Some(CharacteristicNotify {
@@ -246,7 +212,7 @@ async fn serve() -> Result<LinuxPeripheral, String> {
                         }
                     } => {
                         writer = None;
-                        close_inbound_local().await;
+                        super::close_inbound_local().await;
                     }
                     _ = cancel.cancelled() => break,
                 }

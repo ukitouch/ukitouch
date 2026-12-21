@@ -50,5 +50,13 @@ jni = "0.22"
 gtk = "0.18"
 bluer = { version = "0.17", features = ["full"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Storage_Streams",
+    "Security_Cryptography",
+    "Devices_Bluetooth_GenericAttributeProfile",
+] }
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
