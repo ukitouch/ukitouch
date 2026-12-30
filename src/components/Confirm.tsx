@@ -70,7 +70,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       {children}
       {pending && (
         <div
-          className={`fixed inset-0 z-50 !m-0 flex items-center justify-center bg-dim transition-all duration-150 ease-out ${overlayClasses}`}
+          className={`fixed inset-0 z-50 m-5 flex items-center justify-center bg-dim transition-all duration-150 ease-out ${overlayClasses}`}
           onClick={() => settle(false)}
         >
           <div
