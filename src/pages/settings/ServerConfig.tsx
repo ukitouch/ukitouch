@@ -60,7 +60,7 @@ function IceEntry({
       className="interactive-row flex items-center gap-2 rounded-md px-2 py-1.5 cursor-pointer"
     >
       <span
-        className={`flex-1 min-w-0 truncate text-sm font-mono ${reason ? "text-warn" : "text-2"
+        className={`flex-1 min-w-0 truncate text-sm ${reason ? "text-warn" : "text-2"
           }`}
       >
         {entry}
