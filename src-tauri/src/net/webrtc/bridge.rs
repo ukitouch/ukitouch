@@ -59,9 +59,8 @@ pub async fn sig_query(
 pub async fn net_configure(
     state: State<'_, Arc<NetState>>,
     ice_servers: Vec<String>,
-) -> Result<(), String> {
-    super::set_ice_servers(state.inner(), ice_servers);
-    Ok(())
+) -> Result<Vec<super::IceReject>, String> {
+    Ok(super::set_ice_servers(state.inner(), ice_servers))
 }
 
 /// Establish a WebRTC connection to `target`.
