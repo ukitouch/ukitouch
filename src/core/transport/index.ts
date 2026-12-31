@@ -3,8 +3,6 @@ import { UsbDevice } from "./usb";
 
 /**
  * A bidirectional message channel between two devices.
- * 
- * TODO: Bluetooth transport is still ongoing
  */
 export interface Channel {
   /** Extension's id.  */
@@ -27,6 +25,8 @@ export interface Channel {
   onerror: ((ev: Event) => void) | null;
   /**
    * Bridge a loopback TCP address into this channel.
+   * 
+   * Temporarily no support for bluetooth.
    *
    * @param addr - The native extension's loopback address.
    * @returns A `Disposable` that unbinds the pipe.
