@@ -1,10 +1,11 @@
-//! Central networking state shared by the WebRTC, USB, and pipe layers.
+//! Central networking state shared by the WebRTC, USB, Bluetooth, and pipe layers.
 
 use std::sync::Mutex;
 use tauri::AppHandle;
 
 use crate::net::usb::UsbState;
 
+use super::ble::BleState;
 use super::webrtc::WebrtcState;
 
 pub struct NetState {
@@ -12,6 +13,8 @@ pub struct NetState {
     pub webrtc: Mutex<WebrtcState>,
     /// USB (adb) channels.
     pub usb: Mutex<UsbState>,
+    /// Bluetooth LE channels.
+    pub ble: Mutex<BleState>,
     /// Frontend event emitter.
     pub app: AppHandle,
 }
@@ -21,6 +24,7 @@ impl NetState {
         Self {
             webrtc: Mutex::new(WebrtcState::default()),
             usb: Mutex::new(UsbState::default()),
+            ble: Mutex::new(BleState::default()),
             app,
         }
     }

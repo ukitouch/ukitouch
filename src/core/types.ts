@@ -1,4 +1,4 @@
-import type { Channel, OpenSpec } from "./transport";
+import type { Channel, ChannelState, OpenSpec } from "./transport";
 import type { PeerStatus } from "./transport/peers";
 import type { DeviceRecord } from "./db/types";
 
@@ -44,6 +44,17 @@ export interface NetContext {
    */
   setLayout(layout: Layout): void;
   /**
+   * Current connection state.
+   */
+  readonly channelState: ChannelState;
+  /**
+   * Subscribe to connection state changes.
+   *
+   * @param handler - Called on every state transition.
+   * @returns A `Disposable` that unsubscribes the handler.
+   */
+  onStateChange(handler: (state: ChannelState) => void): Disposable;
+  /**
    * Open a channel labelled with this extension's ID.
    *
    * @param request - The transport-specific open request.
@@ -71,6 +82,13 @@ export interface NetContext {
    * @returns A promise that resolves once the pending connection is cancelled.
    */
   cancelOpenChannel(): Promise<void>;
+  /**
+   * Close the current channel and wait for the backend to finish tearing it
+   * down.
+   *
+   * @returns A promise that resolves once the backend confirms the close.
+   */
+  closeChannel(): Promise<void>;
   /**
    * Read the current known-device list.
    *

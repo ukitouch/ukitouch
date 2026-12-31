@@ -3,23 +3,30 @@ import { UsbDevice } from "./usb";
 
 /**
  * A bidirectional message channel between two devices.
- * 
- * TODO: Bluetooth transport is still ongoing
  */
 export interface Channel {
   /** Extension's id.  */
   readonly label: string;
-  readonly readyState: ChannelReadyState;
+  readonly channelState: ChannelState;
   /** Bytes queued but not yet sent. Used for backpressure checks */
   readonly bufferedAmount: number;
   send(data: string | ArrayBuffer | ArrayBufferView | Blob): void;
-  close(): void;
+  /**
+   * Close the channel and wait for the backend to finish tearing it down.
+   */
+  close(): Promise<void>;
+  /**
+   * Called by the transport class when the channel reaches a new state.
+   */
+  onStateChange?: ((state: ChannelState) => void) | null;
   onmessage: ((ev: MessageEvent) => void) | null;
   onclose: ((ev: Event) => void) | null;
   onopen: ((ev: Event) => void) | null;
   onerror: ((ev: Event) => void) | null;
   /**
    * Bridge a loopback TCP address into this channel.
+   * 
+   * Temporarily no support for bluetooth.
    *
    * @param addr - The native extension's loopback address.
    * @returns A `Disposable` that unbinds the pipe.
@@ -33,7 +40,7 @@ export interface Channel {
   getRtt(): Promise<number | null>;
 }
 
-export type ChannelReadyState = "connecting" | "open" | "closed";
+export type ChannelState = "idle" | "connecting" | "open" | "disconnecting";
 
 /** Arguments specific to the WebRTC transport. */
 export interface WebRtcOpenSpec {
@@ -55,14 +62,16 @@ export interface UsbOpenSpec {
   device?: UsbDevice;
 }
 
-/**
- * Bluetooth transport.
- * 
- * TODO: not implemented yet
- */
+/** Bluetooth LE transport, the Microchip UART service. */
 export interface BleOpenSpec {
   transport: "ble";
-  // device address, service uuid, ...
+  /**
+   * The peripheral's mac address.
+   *
+   * Addresses are random on many devices and change between advertisements,
+   * always scan first.
+   */
+  address: string;
 }
 
 /** Everything an extension needs to open a channel over some transport. */

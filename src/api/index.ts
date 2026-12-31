@@ -2,6 +2,15 @@ import { getHostInfo } from "../core/hostinfo";
 import { setFullscreen } from "../core/utils/ui";
 import { createStore } from "../core/utils/store";
 import { refreshUsbDevices, usbStore } from "../core/transport/usb";
+import {
+  startBleAdvertise,
+  stopBleAdvertise,
+  bleAdvertiseStore,
+  startBleScan,
+  stopBleScan,
+  bleScanStore,
+  type BleDevice,
+} from "../core/transport/ble";
 import { showToast } from "../components/Toast";
 import { nativeCall } from "./extensions";
 import { toDisposable } from "../core/types";
@@ -17,6 +26,13 @@ export {
   setFullscreen,
   refreshUsbDevices,
   usbStore,
+  startBleAdvertise,
+  stopBleAdvertise,
+  bleAdvertiseStore,
+  startBleScan,
+  stopBleScan,
+  bleScanStore,
+  type BleDevice,
   createStore,
   showToast,
   nativeCall,
@@ -33,7 +49,7 @@ export type {
 } from "../core/types";
 
 export type { DeviceRecord, CoreProtocol } from "../core/db/types";
-export type { Channel, ChannelReadyState, OpenSpec, WebRtcOpenSpec, UsbOpenSpec, BleOpenSpec } from "../core/transport";
+export type { Channel, ChannelState, OpenSpec, WebRtcOpenSpec, UsbOpenSpec, BleOpenSpec } from "../core/transport";
 export type { PeerStatus, PeerConnState } from "../core/transport/peers";
 
 export type { SelectOption, SelectProps } from "../components/Select";

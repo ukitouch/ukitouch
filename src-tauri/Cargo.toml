@@ -39,9 +39,24 @@ hostname = "0.4"
 os_info = "3"
 zip = "2"
 tauri-plugin-single-instance = "2"
+btleplug = "0.13.5"
+uuid = "1.29.3"
+futures = "0.3.34"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+bluer = { version = "0.17", features = ["full"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Storage_Streams",
+    "Security_Cryptography",
+    "Devices_Bluetooth_GenericAttributeProfile",
+] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

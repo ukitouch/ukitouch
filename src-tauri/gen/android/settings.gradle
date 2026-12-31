@@ -1,3 +1,21 @@
 include ':app'
 
+// btleplug's Android bridge (src/droidplug/java) ships inside the cargo registry.
+def cargo = new ByteArrayOutputStream()
+exec {
+    commandLine 'cargo', 'metadata', '--format-version', '1',
+        '--manifest-path', file('../../../src-tauri/Cargo.toml')
+    standardOutput = cargo
+}
+def btleplug = new groovy.json.JsonSlurper()
+    .parseText(cargo.toString())
+    .packages
+    .find { it.name == 'btleplug' }
+if (btleplug == null) {
+    throw new GradleException('btleplug not found in cargo metadata')
+}
+include ':btleplug-android'
+project(':btleplug-android').projectDir =
+    new File(btleplug.manifest_path).parentFile.toPath().resolve('src/droidplug/java').toFile()
+
 apply from: 'tauri.settings.gradle'
