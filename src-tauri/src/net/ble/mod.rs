@@ -42,7 +42,7 @@ pub(super) fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 /// A message channel over one peripheral connection.
-pub struct BtChannel {
+pub struct BleChannel {
     /// Owner extension.
     pub ext_id: String,
     /// The peripheral behind this channel.
@@ -54,10 +54,10 @@ pub struct BtChannel {
 }
 
 #[derive(Default)]
-pub struct BtState {
+pub struct BleState {
     pub adapter: Option<Adapter>,
     /// channel_id -> channel
-    pub channels: HashMap<u64, Arc<BtChannel>>,
+    pub channels: HashMap<u64, Arc<BleChannel>>,
     pub next_channel_id: u64,
     /// address -> peripheral.
     pub devices: HashMap<String, BPeripheral>,
@@ -65,8 +65,8 @@ pub struct BtState {
     pub probes: HashMap<u64, probe::State>,
     /// Running scan round, `None` when not scanning.
     pub scan: Option<ScanState>,
-    /// In-progress `bt_open_channel` calls, keyed by address.
-    pub pending: HashMap<String, Arc<BtChannel>>,
+    /// In-progress `ble_open_channel` calls, keyed by address.
+    pub pending: HashMap<String, Arc<BleChannel>>,
     /// Reassembly buffer of the inbound (peripheral role) writes.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub inbound_buf: Vec<u8>,
@@ -164,9 +164,9 @@ pub(crate) async fn close_channel(
     use tauri::Emitter;
 
     let ch = {
-        let Ok(mut bt) = ns.bt.lock() else { return };
-        bt.probes.remove(&channel_id);
-        bt.channels.remove(&channel_id)
+        let Ok(mut ble) = ns.ble.lock() else { return };
+        ble.probes.remove(&channel_id);
+        ble.channels.remove(&channel_id)
     };
     let Some(ch) = ch else { return };
 
@@ -175,14 +175,14 @@ pub(crate) async fn close_channel(
         let _ = p.disconnect().await;
     }
     let _ = ns.app.emit(
-        "bt-channel-close",
+        "ble-channel-close",
         json!({ "channel_id": channel_id, "reason": reason }),
     );
 }
 
 /// Close a channel.
 #[tauri::command]
-pub async fn bt_close_channel(
+pub async fn ble_close_channel(
     state: State<'_, Arc<crate::net::state::NetState>>,
     channel_id: u64,
 ) -> Result<(), String> {
@@ -190,8 +190,8 @@ pub async fn bt_close_channel(
     // an inbound channel is closed with BYE signal, an outbound one
     // by dropping the link
     let inbound = {
-        let Ok(bt) = ns.bt.lock() else { return Ok(()) };
-        bt.channels
+        let Ok(ble) = ns.ble.lock() else { return Ok(()) };
+        ble.channels
             .get(&channel_id)
             .is_some_and(|c| c.peripheral.is_none())
     };
@@ -205,7 +205,7 @@ pub async fn bt_close_channel(
 
 /// Send one framed message on a channel.
 #[tauri::command]
-pub async fn bt_send(
+pub async fn ble_send(
     state: State<'_, Arc<crate::net::state::NetState>>,
     channel_id: u64,
     data: Vec<u8>,
@@ -213,8 +213,8 @@ pub async fn bt_send(
 ) -> Result<(), String> {
     let ns: Arc<crate::net::state::NetState> = state.inner().clone();
     let ch = {
-        let bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        bt.channels
+        let ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        ble.channels
             .get(&channel_id)
             .cloned()
             .ok_or("channel not found".to_string())?

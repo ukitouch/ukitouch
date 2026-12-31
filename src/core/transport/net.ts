@@ -3,7 +3,7 @@ import { deviceStore } from "../devices";
 import { getHostInfo } from "../hostinfo";
 import { onChannel, openChannel, cancelConnection } from "./webrtc";
 import { onUsbChannel, openUsbChannel } from "./usb";
-import { onBleChannel, openBleChannel, cancelBleConnection } from "./bt";
+import { onBleChannel, openBleChannel, cancelBleConnection } from "./ble";
 import {
   ensurePeerListeners,
   getPeerStatus,

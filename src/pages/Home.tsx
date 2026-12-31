@@ -11,7 +11,7 @@ import {
   startBleAdvertise,
   stopBleAdvertise,
   bleAdvertiseStore,
-} from "../core/transport/bt";
+} from "../core/transport/ble";
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -148,7 +148,7 @@ function BleAdvertiseSection() {
       if (next) await startBleAdvertise();
       else await stopBleAdvertise();
     } catch (e) {
-      console.error("[bt] advertise toggle failed", e);
+      console.error("[ble] advertise toggle failed", e);
       showToast(`Advertising error: ${String(e)}`, "error");
     } finally {
       window.setTimeout(() => setToggling(false), 500);

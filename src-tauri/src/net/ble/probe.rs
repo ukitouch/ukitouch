@@ -32,7 +32,7 @@ pub struct State {
 /// Read the round trip last measured for a channel.
 pub fn read(ns: &Arc<NetState>, channel_id: u64) -> Result<Option<f64>, String> {
     let rtt_ms = {
-        let probes = ns.bt.lock().map_err(|e| e.to_string())?;
+        let probes = ns.ble.lock().map_err(|e| e.to_string())?;
         probes.probes.get(&channel_id).and_then(|s| s.rtt_ms)
     };
     Ok(rtt_ms)
@@ -43,14 +43,14 @@ pub async fn handle(ns: &Arc<NetState>, channel_id: u64, payload: &[u8]) {
     match payload.first().copied() {
         Some(PROBE) => {
             let tx = {
-                let Ok(bt) = ns.bt.lock() else { return };
-                bt.channels.get(&channel_id).map(|c| c.tx.clone())
+                let Ok(ble) = ns.ble.lock() else { return };
+                ble.channels.get(&channel_id).map(|c| c.tx.clone())
             };
             let Some(tx) = tx else { return };
             let _ = tx.send(frame(KIND_RTT, &[REPLY]));
         }
         Some(REPLY) => {
-            let Ok(mut probes) = ns.bt.lock() else { return };
+            let Ok(mut probes) = ns.ble.lock() else { return };
             let Some(probe) = probes.probes.get_mut(&channel_id) else {
                 return;
             };
@@ -69,14 +69,14 @@ pub async fn run(ns: Arc<NetState>, channel_id: u64) {
     loop {
         tick.tick().await;
         {
-            let Ok(bt) = ns.bt.lock() else { return };
-            if !bt.channels.contains_key(&channel_id) {
+            let Ok(ble) = ns.ble.lock() else { return };
+            if !ble.channels.contains_key(&channel_id) {
                 return;
             }
         }
 
         let tx = {
-            let Ok(mut probes) = ns.bt.lock() else { return };
+            let Ok(mut probes) = ns.ble.lock() else { return };
             let Some(probe) = probes.probes.get_mut(&channel_id) else {
                 return;
             };

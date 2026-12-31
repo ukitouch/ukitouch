@@ -15,7 +15,7 @@ internal const val THEME_PREFS = "ukitouch.theme"
 class MainActivity : TauriActivity() {
   private lateinit var mWebView: WebView
 
-  /** Seeds btleplug's droidplug backend. See net/bt/jni.rs. */
+  /** Seeds btleplug's droidplug backend. See net/ble/jni.rs. */
   private external fun nativeBleInit()
 
   override fun onCreate(savedInstanceState: Bundle?) {

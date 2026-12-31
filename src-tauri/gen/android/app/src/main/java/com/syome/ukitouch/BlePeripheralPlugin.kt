@@ -55,7 +55,7 @@ class BlePeripheralPlugin(private val activity: Activity) : Plugin(activity) {
   private var advCallback: AdvertiseCallback? = null
   private var negotiatedMtu: Int = 23
 
-  /** Inbound writes and connection events, straight into the Rust bt layer. */
+  /** Inbound writes and connection events, straight into the Rust ble layer. */
   external fun nativeWrite(value: ByteArray)
   external fun nativeConnectionState(connected: Int)
 

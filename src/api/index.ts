@@ -9,8 +9,8 @@ import {
   startBleScan,
   stopBleScan,
   bleScanStore,
-  type BtDevice,
-} from "../core/transport/bt";
+  type BleDevice,
+} from "../core/transport/ble";
 import { showToast } from "../components/Toast";
 import { nativeCall } from "./extensions";
 import { toDisposable } from "../core/types";
@@ -31,7 +31,7 @@ export {
   startBleScan,
   stopBleScan,
   bleScanStore,
-  type BtDevice,
+  type BleDevice,
   createStore,
   showToast,
   nativeCall,

@@ -16,7 +16,7 @@ pub extern "system" fn Java_com_syome_ukitouch_MainActivity_nativeBleInit(
     })
     .resolve::<jni::errors::LogErrorAndDefault>();
     if let Some(e) = err {
-        eprintln!("[bt] droidplug init failed: {e}");
+        eprintln!("[ble] droidplug init failed: {e}");
     }
 }
 
@@ -60,16 +60,16 @@ pub extern "system" fn Java_com_syome_ukitouch_BlePeripheralPlugin_nativeConnect
     }
     let Some(ns) = super::net_state() else { return };
     let channel_id = {
-        let mut bt = ns.bt.lock().unwrap();
-        let Some(owner) = bt.inbound_owner.take() else {
+        let mut ble = ns.ble.lock().unwrap();
+        let Some(owner) = ble.inbound_owner.take() else {
             return;
         };
-        let id = bt
+        let id = ble
             .channels
             .iter()
             .find(|(_, c)| c.ext_id == owner)
             .map(|(id, _)| *id);
-        bt.inbound_buf.clear();
+        ble.inbound_buf.clear();
         id
     };
     let Some(channel_id) = channel_id else { return };

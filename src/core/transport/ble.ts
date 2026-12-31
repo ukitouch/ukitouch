@@ -4,18 +4,18 @@ import { createStore } from "../utils/store";
 import { Channel, ChannelState } from ".";
 
 /** A peripheral advertising a BLE service. */
-export interface BtDevice {
+export interface BleDevice {
   /** Mac address. */
   address: string;
   name: string | null;
   rssi: number | null;
 }
 
-interface BtScanResultEvent {
-  device: BtDevice;
+interface BleScanResultEvent {
+  device: BleDevice;
 }
 
-interface BtScanRemoveEvent {
+interface BleScanRemoveEvent {
   address: string;
 }
 
@@ -39,7 +39,7 @@ export async function stopBleAdvertise(): Promise<void> {
 }
 
 /** The running scan round and the devices it has seen so far. */
-export const bleScanStore = createStore<{ enabled: boolean; devices: BtDevice[] }>({
+export const bleScanStore = createStore<{ enabled: boolean; devices: BleDevice[] }>({
   enabled: false,
   devices: [],
 });
@@ -48,19 +48,19 @@ let scanListenerReady: Promise<void> | null = null;
 
 /**
  * Start a scan round if not running. Discoveries arrive as
- * `bt-scan-result` events and land in {@link bleScanStore}.
+ * `ble-scan-result` events and land in {@link bleScanStore}.
  */
 export async function startBleScan(): Promise<void> {
   if (!scanListenerReady) {
     scanListenerReady = Promise.all([
-      listen<BtScanResultEvent>("bt-scan-result", (e) => {
+      listen<BleScanResultEvent>("ble-scan-result", (e) => {
         const { enabled, devices } = bleScanStore.get();
         if (!enabled) return;
         const next = devices.filter((d) => d.address !== e.payload.device.address);
         next.push(e.payload.device);
         bleScanStore.set({ devices: next });
       }),
-      listen<BtScanRemoveEvent>("bt-scan-remove", (e) => {
+      listen<BleScanRemoveEvent>("ble-scan-remove", (e) => {
         const { devices } = bleScanStore.get();
         bleScanStore.set({
           devices: devices.filter((d) => d.address !== e.payload.address),
@@ -70,55 +70,55 @@ export async function startBleScan(): Promise<void> {
   }
 
   await scanListenerReady;
-  await invoke("bt_scan_start");
+  await invoke("ble_scan_start");
   bleScanStore.set({ enabled: true, devices: [] });
 }
 
 /** Stop the running scan round, if any. */
 export async function stopBleScan(): Promise<void> {
-  await invoke("bt_scan_stop");
+  await invoke("ble_scan_stop");
   bleScanStore.set({ enabled: false });
 }
 
 //#endregion
 //#region Channels
 
-interface BtChannelOpenEvent {
+interface BleChannelOpenEvent {
   channel_id: number;
   label: string;
 }
-interface BtChannelDataEvent {
+interface BleChannelDataEvent {
   channel_id: number;
   data: string; // base64
   /** Whether the message is text. */
   text: boolean;
 }
-interface BtChannelCloseEvent {
+interface BleChannelCloseEvent {
   channel_id: number;
   reason: string;
 }
 
 let channelListenersReady: Promise<void> | null = null;
-const channels = new Map<number, BtChannel>();
+const channels = new Map<number, BleChannel>();
 const incomingHandlers = new Map<string, Set<(ch: Channel) => void>>();
 
 function ensureChannelListeners(): Promise<void> {
   if (channelListenersReady) return channelListenersReady;
   channelListenersReady = Promise.all([
-    listen<BtChannelOpenEvent>("bt-channel-open", (e) => {
-      const ch = new BtChannel(e.payload.channel_id, e.payload.label);
+    listen<BleChannelOpenEvent>("ble-channel-open", (e) => {
+      const ch = new BleChannel(e.payload.channel_id, e.payload.label);
       ch.setState("open");
       channels.set(ch.channelId, ch);
       incomingHandlers
         .get(e.payload.label)
         ?.forEach((h) => h(ch));
     }),
-    listen<BtChannelDataEvent>("bt-channel-data", (e) => {
+    listen<BleChannelDataEvent>("ble-channel-data", (e) => {
       const ch = channels.get(e.payload.channel_id);
       const bytes = Uint8Array.from(atob(e.payload.data), (c) => c.charCodeAt(0));
       ch?.deliver(e.payload.text, bytes);
     }),
-    listen<BtChannelCloseEvent>("bt-channel-close", (e) => {
+    listen<BleChannelCloseEvent>("ble-channel-close", (e) => {
       const ch = channels.get(e.payload.channel_id);
       if (ch) {
         channels.delete(ch.channelId);
@@ -163,7 +163,7 @@ function toBytes(
 }
 
 /** A channel opened over the Rust Bluetooth LE layer. */
-class BtChannel implements Channel {
+class BleChannel implements Channel {
   readonly label: string;
   readonly channelId: number;
   channelState: ChannelState = "open";
@@ -182,9 +182,9 @@ class BtChannel implements Channel {
   send(data: string | ArrayBuffer | ArrayBufferView | Blob): void {
     const bytes = toBytes(data);
     const text = typeof data === "string";
-    invoke("bt_send", { channelId: this.channelId, data: bytes, text }).catch(
+    invoke("ble_send", { channelId: this.channelId, data: bytes, text }).catch(
       (e) => {
-        console.error("[bt] send failed", e);
+        console.error("[ble] send failed", e);
         this.onerror?.(new Event("error"));
       }
     );
@@ -194,16 +194,16 @@ class BtChannel implements Channel {
     if (this.channelState === "idle") return;
     this.setState("disconnecting");
     try {
-      await invoke("bt_close_channel", { channelId: this.channelId });
+      await invoke("ble_close_channel", { channelId: this.channelId });
     } catch (e) {
-      console.error("[bt] close failed", e);
+      console.error("[ble] close failed", e);
     }
     this.handleClose("user closed");
   }
 
   getRtt(): Promise<number | null> {
     return invoke<number | null>("channel_rtt", {
-      channel: { kind: "bt", channelId: this.channelId },
+      channel: { kind: "ble", channelId: this.channelId },
     });
   }
 
@@ -252,14 +252,14 @@ export async function openBleChannel(
   dials.set(label, address);
   let channelId: number;
   try {
-    channelId = await invoke<number>("bt_open_channel", {
+    channelId = await invoke<number>("ble_open_channel", {
       address,
       label,
     });
   } finally {
     dials.delete(label);
   }
-  const ch = new BtChannel(channelId, label);
+  const ch = new BleChannel(channelId, label);
   ch.setState("open");
   channels.set(channelId, ch);
   return ch;
@@ -272,5 +272,5 @@ export async function cancelBleConnection(extId: string): Promise<void> {
   const address = dials.get(extId);
   if (!address) return;
   dials.delete(extId);
-  await invoke("bt_cancel_open", { address });
+  await invoke("ble_cancel_open", { address });
 }

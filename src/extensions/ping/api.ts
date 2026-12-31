@@ -1,7 +1,7 @@
 import {
   createStore,
   UsbDevice,
-  type BtDevice,
+  type BleDevice,
   type Channel,
   type ChannelState,
   type DeviceRecord,
@@ -113,7 +113,7 @@ export function openUsbPingChannel(device?: UsbDevice): Promise<void> {
 }
 
 /** Dial a BLE peripheral by the address a scan returned. */
-export function openBlePingChannel(device: BtDevice): Promise<void> {
+export function openBlePingChannel(device: BleDevice): Promise<void> {
   return dial({ transport: "ble", address: device.address }, device.name ?? device.address);
 }
 

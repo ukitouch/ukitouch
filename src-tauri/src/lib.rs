@@ -15,9 +15,9 @@ use extensions::{
     },
 };
 use host::get_host_info;
-use net::bt::{
-    bt_close_channel, bt_send,
-    central::{bt_cancel_open, bt_open_channel, bt_scan_start, bt_scan_stop},
+use net::ble::{
+    ble_close_channel, ble_send,
+    central::{ble_cancel_open, ble_open_channel, ble_scan_start, ble_scan_stop},
     peripheral::{ble_peripheral_start, ble_peripheral_stop},
 };
 use net::channel_rtt;
@@ -61,7 +61,7 @@ pub fn run() {
 
     builder
         .plugin(orientation_plugin())
-        .plugin(net::bt::peripheral::init())
+        .plugin(net::ble::peripheral::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -71,9 +71,9 @@ pub fn run() {
             app.manage(net_state.clone());
 
             // state and queue for ble
-            net::bt::set_net_state(net_state.clone());
+            net::ble::set_net_state(net_state.clone());
             tauri::async_runtime::spawn(async move {
-                net::bt::peripheral::start_inbound_queue(net_state);
+                net::ble::peripheral::start_inbound_queue(net_state);
             });
             app.manage(PipeState::default());
             app.manage(ExtensionHost::default());
@@ -148,12 +148,12 @@ pub fn run() {
             usb_listen_start,
             usb_listen_state,
             usb_listen_stop,
-            bt_scan_start,
-            bt_scan_stop,
-            bt_open_channel,
-            bt_cancel_open,
-            bt_send,
-            bt_close_channel,
+            ble_scan_start,
+            ble_scan_stop,
+            ble_open_channel,
+            ble_cancel_open,
+            ble_send,
+            ble_close_channel,
             ble_peripheral_start,
             ble_peripheral_stop,
             set_fullscreen,
@@ -175,8 +175,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 // Stop any running BLE scan round on the way out.
                 let ns = app.state::<Arc<NetState>>();
-                let Ok(mut bt) = ns.bt.lock() else { return };
-                if let Some(scan) = bt.scan.take() {
+                let Ok(mut ble) = ns.ble.lock() else { return };
+                if let Some(scan) = ble.scan.take() {
                     scan.cancel.cancel();
                 }
             }

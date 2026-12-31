@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    frame, take_frame, BtChannel, ScanState, FRAME_OVERHEAD, KIND_BYE, KIND_HELLO, KIND_RTT,
+    frame, take_frame, BleChannel, ScanState, FRAME_OVERHEAD, KIND_BYE, KIND_HELLO, KIND_RTT,
     KIND_TEXT, UART_SERVICE,
 };
 
@@ -29,7 +29,7 @@ use super::close_channel;
 /// A discovered peripheral, for the frontend's device list.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct BtDevice {
+pub struct BleDevice {
     pub address: String,
     pub name: Option<String>,
     pub rssi: Option<i16>,
@@ -44,8 +44,8 @@ pub fn init(env: &mut jni::Env<'_>) -> Result<(), String> {
 /// Open the manager and adapter if not exist.
 async fn ensure_adapter(ns: &Arc<crate::net::state::NetState>) -> Result<Adapter, String> {
     {
-        let bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        if let Some(adapter) = &bt.adapter {
+        let ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        if let Some(adapter) = &ble.adapter {
             return Ok(adapter.clone());
         }
     }
@@ -54,23 +54,23 @@ async fn ensure_adapter(ns: &Arc<crate::net::state::NetState>) -> Result<Adapter
     let Some(adapter) = adapters.into_iter().next() else {
         return Err("no bluetooth adapter".into());
     };
-    let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
-    bt.adapter = Some(adapter.clone());
+    let mut ble = ns.ble.lock().map_err(|e| e.to_string())?;
+    ble.adapter = Some(adapter.clone());
     Ok(adapter)
 }
 
 /// Start scanning for UART peripherals until stopped.
 ///
-/// Discoveries are pushed as `bt-scan-result` events and recorded in the
+/// Discoveries are pushed as `ble-scan-result` events and recorded in the
 /// state's device table.
 #[tauri::command]
-pub async fn bt_scan_start(
+pub async fn ble_scan_start(
     state: State<'_, Arc<crate::net::state::NetState>>,
 ) -> Result<(), String> {
     let ns: Arc<crate::net::state::NetState> = state.inner().clone();
     {
-        let bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        if bt.scan.is_some() {
+        let ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        if ble.scan.is_some() {
             return Ok(());
         }
     }
@@ -107,12 +107,12 @@ pub async fn bt_scan_start(
         scan_loop(adapter, scancel, sapp, snss).await;
     });
 
-    let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
-    bt.scan = Some(ScanState { handle, cancel });
+    let mut ble = ns.ble.lock().map_err(|e| e.to_string())?;
+    ble.scan = Some(ScanState { handle, cancel });
     Ok(())
 }
 
-/// Drive the adapter's event stream, emitting one `bt-scan-result` per device seen.
+/// Drive the adapter's event stream, emitting one `ble-scan-result` per device seen.
 async fn scan_loop(
     adapter: Adapter,
     cancel: CancellationToken,
@@ -122,20 +122,20 @@ async fn scan_loop(
     let service = match Uuid::parse_str(UART_SERVICE) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("[bt] bad uart service uuid: {e}");
+            eprintln!("[ble] bad uart service uuid: {e}");
             return;
         }
     };
     let events = match adapter.events().await {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("[bt] scan event stream: {e}");
+            eprintln!("[ble] scan event stream: {e}");
             let _ = adapter.stop_scan().await;
             return;
         }
     };
     let mut events = events;
-    let mut seen: HashMap<String, BtDevice> = HashMap::new();
+    let mut seen: HashMap<String, BleDevice> = HashMap::new();
 
     // A device that stops being reported (went away without a disconnect event)
     // is dropped after a while
@@ -155,10 +155,10 @@ async fn scan_loop(
                 for address in stale {
                     last_seen.remove(&address);
                     seen.remove(&address);
-                    if let Ok(mut bt) = ns.bt.lock() {
-                        bt.devices.remove(&address);
+                    if let Ok(mut ble) = ns.ble.lock() {
+                        ble.devices.remove(&address);
                     }
-                    let _ = app.emit("bt-scan-remove", json!({ "address": address }));
+                    let _ = app.emit("ble-scan-remove", json!({ "address": address }));
                 }
             }
             event = events.next() => {
@@ -168,18 +168,18 @@ async fn scan_loop(
                     CentralEvent::DeviceDisconnected(id) => {
                         // forget the device the same way the adapter does
                         let address = {
-                            let Ok(bt) = ns.bt.lock() else { continue };
-                            bt.devices.iter()
+                            let Ok(ble) = ns.ble.lock() else { continue };
+                            ble.devices.iter()
                                 .find(|(_, p)| p.id() == id)
                                 .map(|(a, _)| a.clone())
                         };
                         if let Some(address) = address {
                             seen.remove(&address);
-                            if let Ok(mut bt) = ns.bt.lock() {
-                                bt.devices.remove(&address);
+                            if let Ok(mut ble) = ns.ble.lock() {
+                                ble.devices.remove(&address);
                             }
                             let _ =
-                                app.emit("bt-scan-remove", json!({ "address": address }));
+                                app.emit("ble-scan-remove", json!({ "address": address }));
                         }
                         continue;
                     }
@@ -200,21 +200,21 @@ async fn scan_loop(
                 if !props.services.contains(&service) {
                     continue;
                 }
-                let dev = BtDevice {
+                let dev = BleDevice {
                     address: props.address.to_string(),
                     name: props.local_name.clone().or(props.advertisement_name.clone()),
                     rssi: props.rssi,
                 };
 
                 // record for dialing
-                if let Ok(mut bt) = ns.bt.lock() {
-                    bt.devices.insert(dev.address.clone(), p.clone());
+                if let Ok(mut ble) = ns.ble.lock() {
+                    ble.devices.insert(dev.address.clone(), p.clone());
                 }
                 last_seen.insert(dev.address.clone(), std::time::Instant::now());
 
                 // emit to frontend on new or changed
                 seen.insert(dev.address.clone(), dev.clone());
-                let _ = app.emit("bt-scan-result", json!({ "device": dev }));
+                let _ = app.emit("ble-scan-result", json!({ "device": dev }));
             }
             _ = cancel.cancelled() => break,
         }
@@ -224,13 +224,13 @@ async fn scan_loop(
 
 /// Stop the running scan round if any.
 #[tauri::command]
-pub async fn bt_scan_stop(
+pub async fn ble_scan_stop(
     state: State<'_, Arc<crate::net::state::NetState>>,
 ) -> Result<(), String> {
     let ns: Arc<crate::net::state::NetState> = state.inner().clone();
     let scan = {
-        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        bt.scan.take()
+        let mut ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        ble.scan.take()
     };
     let Some(scan) = scan else { return Ok(()) };
     scan.cancel.cancel();
@@ -240,9 +240,9 @@ pub async fn bt_scan_stop(
 
 /// Connect to a peripheral and open a channel on its UART service.
 ///
-/// Returns the channel id for `bt_send` and `bt_close_channel`.
+/// Returns the channel id for `ble_send` and `ble_close_channel`.
 #[tauri::command]
-pub async fn bt_open_channel(
+pub async fn ble_open_channel(
     app: AppHandle,
     state: State<'_, Arc<crate::net::state::NetState>>,
     address: String,
@@ -264,13 +264,13 @@ pub async fn bt_open_channel(
     let cancel = CancellationToken::new();
     let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
     {
-        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        if bt.pending.contains_key(&address) {
+        let mut ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        if ble.pending.contains_key(&address) {
             return Err(format!("connection to {address} already in progress"));
         }
-        bt.pending.insert(
+        ble.pending.insert(
             address.clone(),
-            Arc::new(BtChannel {
+            Arc::new(BleChannel {
                 ext_id: label.clone(),
                 peripheral: None,
                 tx: tx.clone(),
@@ -281,8 +281,8 @@ pub async fn bt_open_channel(
 
     // get peripheral
     let found = {
-        let bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        bt.devices.get(&address).cloned()
+        let ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        ble.devices.get(&address).cloned()
     };
     let peripheral = match ensure_adapter(&ns).await {
         Ok(_) => match found {
@@ -337,24 +337,24 @@ pub async fn bt_open_channel(
 
     // create channel
     let channel_id = {
-        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        let id = bt.next_channel_id;
-        bt.next_channel_id += 1;
-        let ch = Arc::new(BtChannel {
+        let mut ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        let id = ble.next_channel_id;
+        ble.next_channel_id += 1;
+        let ch = Arc::new(BleChannel {
             ext_id: label.clone(),
             peripheral: Some(peripheral.clone()),
             tx: tx.clone(),
             cancel: cancel.clone(),
         });
-        bt.pending.remove(&address);
-        bt.channels.insert(id, ch);
+        ble.pending.remove(&address);
+        ble.channels.insert(id, ch);
         id
     };
 
     // Round-trip probing runs alongside the writer and reader.
     {
-        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        bt.probes.insert(channel_id, super::probe::State::default());
+        let mut ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        ble.probes.insert(channel_id, super::probe::State::default());
     }
     tokio::spawn(super::probe::run(ns.clone(), channel_id));
 
@@ -379,7 +379,7 @@ pub async fn bt_open_channel(
                     let Some(frame) = frame else { break };
                     if let Some(c) = &wchar {
                         if let Err(e) = write_chunked(&wperipheral, c, &frame, payload).await {
-                            eprintln!("[bt] write failed: {e}");
+                            eprintln!("[ble] write failed: {e}");
                             break;
                         }
                     }
@@ -397,7 +397,7 @@ pub async fn bt_open_channel(
     let rns = ns.clone();
     tokio::spawn(async move {
         if let Err(e) = rperipheral.subscribe(&rnotify).await {
-            eprintln!("[bt] subscribe failed: {e}");
+            eprintln!("[ble] subscribe failed: {e}");
         }
         let Ok(notes) = rperipheral.notifications().await else {
             close_channel(&rns, channel_id, "notification stream gone").await;
@@ -427,7 +427,7 @@ pub async fn bt_open_channel(
                             continue;
                         }
                         let _ = rapp.emit(
-                            "bt-channel-data",
+                            "ble-channel-data",
                             json!({ "channel_id": channel_id, "data": B64.encode(&payload), "text": kind == KIND_TEXT }),
                         );
                     }
@@ -446,21 +446,21 @@ pub async fn bt_open_channel(
 
 /// Remove the opening channel for `address`.
 fn drop_pending(ns: &Arc<crate::net::state::NetState>, address: &str) {
-    if let Ok(mut bt) = ns.bt.lock() {
-        bt.pending.remove(address);
+    if let Ok(mut ble) = ns.ble.lock() {
+        ble.pending.remove(address);
     }
 }
 
-/// Abort an in-progress `bt_open_channel` for `address`, if any.
+/// Abort an in-progress `ble_open_channel` for `address`, if any.
 #[tauri::command]
-pub async fn bt_cancel_open(
+pub async fn ble_cancel_open(
     state: State<'_, Arc<crate::net::state::NetState>>,
     address: String,
 ) -> Result<(), String> {
     let ns: Arc<crate::net::state::NetState> = state.inner().clone();
     let pending = {
-        let mut bt = ns.bt.lock().map_err(|e| e.to_string())?;
-        bt.pending.remove(&address)
+        let mut ble = ns.ble.lock().map_err(|e| e.to_string())?;
+        ble.pending.remove(&address)
     };
     if let Some(pending) = pending {
         pending.cancel.cancel();

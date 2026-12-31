@@ -1,13 +1,13 @@
 import { useEffect } from "react";
-import { BtDevice } from "../core/transport/bt";
+import { BleDevice } from "../core/transport/ble";
 import { Select } from "./Select";
 
 export interface BleDeviceSelectProps {
-  devices: readonly BtDevice[];
+  devices: readonly BleDevice[];
   /** Selected address. */
   value?: string;
   /** Calls when the user selects a device. */
-  onChange: (device: BtDevice) => void;
+  onChange: (device: BleDevice) => void;
   className?: string;
 }
 

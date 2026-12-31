@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{UART_RX, UART_SERVICE, UART_TX};
-use crate::net::bt::peripheral::push_inbound;
+use crate::net::ble::peripheral::push_inbound;
 
 /// The live bluer role. Dropping the handles stops
 /// advertising, unregisters the GATT application and the agent.
@@ -156,7 +156,7 @@ async fn serve() -> Result<LinuxPeripheral, String> {
                         if let Some(CharacteristicControlEvent::Write(req)) = evt {
                             match req.accept() {
                                 Ok(r) => reader = Some(r),
-                                Err(e) => eprintln!("[bt] accept write: {e}"),
+                                Err(e) => eprintln!("[ble] accept write: {e}"),
                             }
                         }
                     }

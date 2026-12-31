@@ -1,4 +1,4 @@
-pub mod bt;
+pub mod ble;
 pub mod pipe;
 pub mod state;
 pub mod usb;
@@ -19,7 +19,7 @@ pub enum ChanRef {
     #[serde(rename_all = "camelCase")]
     Usb { channel_id: u64 },
     #[serde(rename_all = "camelCase")]
-    Bt { channel_id: u64 },
+    Ble { channel_id: u64 },
 }
 
 /// Read the round-trip time measured for the `channel`.
@@ -33,7 +33,7 @@ pub async fn channel_rtt(
     match channel {
         ChanRef::Webrtc { channel_id } => webrtc::channel::rtt(net.inner(), channel_id).await,
         ChanRef::Usb { channel_id } => usb::probe::read(net.inner(), channel_id),
-        ChanRef::Bt { channel_id } => bt::probe::read(net.inner(), channel_id),
+        ChanRef::Ble { channel_id } => ble::probe::read(net.inner(), channel_id),
     }
 }
 

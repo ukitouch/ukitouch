@@ -112,20 +112,20 @@ pub(crate) async fn close_inbound_channel(
     #[cfg(windows)]
     let r = windows::notify(&f);
     if let Err(e) = r {
-        eprintln!("[bt] bye failed: {e}");
+        eprintln!("[ble] bye failed: {e}");
     }
 
     // release the inbound owner state while we are here
     {
-        let Ok(mut bt) = ns.bt.lock() else { return };
-        if let Some(owner) = &bt.inbound_owner {
-            if bt
+        let Ok(mut ble) = ns.ble.lock() else { return };
+        if let Some(owner) = &ble.inbound_owner {
+            if ble
                 .channels
                 .get(&channel_id)
                 .is_some_and(|c| &c.ext_id == owner)
             {
-                bt.inbound_owner = None;
-                bt.inbound_buf.clear();
+                ble.inbound_owner = None;
+                ble.inbound_buf.clear();
             }
         }
     }
@@ -141,8 +141,8 @@ pub fn start_inbound_queue(ns: std::sync::Arc<crate::net::state::NetState>) {
     let _ = INBOUND_QUEUE.set(tx);
     tokio::spawn(async move {
         while let Some(bytes) = rx.recv().await {
-            let Ok(mut bt) = ns.bt.lock() else { continue };
-            feed_inbound(&ns, &mut bt, &bytes);
+            let Ok(mut ble) = ns.ble.lock() else { continue };
+            feed_inbound(&ns, &mut ble, &bytes);
         }
     });
 }
@@ -152,7 +152,7 @@ pub fn start_inbound_queue(ns: std::sync::Arc<crate::net::state::NetState>) {
 /// Returns the channel id.
 pub(crate) fn open_inbound_channel(
     ns: &std::sync::Arc<crate::net::state::NetState>,
-    bt: &mut std::sync::MutexGuard<'_, super::BtState>,
+    ble: &mut std::sync::MutexGuard<'_, super::BleState>,
     label: &str,
 ) -> Result<u64, String> {
     use serde_json::json;
@@ -160,26 +160,26 @@ pub(crate) fn open_inbound_channel(
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
 
-    use super::BtChannel;
+    use super::BleChannel;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let cancel = CancellationToken::new();
 
     let channel_id = {
-        let id = bt.next_channel_id;
-        bt.next_channel_id += 1;
+        let id = ble.next_channel_id;
+        ble.next_channel_id += 1;
         id
     };
-    let ch = std::sync::Arc::new(BtChannel {
+    let ch = std::sync::Arc::new(BleChannel {
         ext_id: label.to_string(),
         peripheral: None,
         tx,
         cancel: cancel.clone(),
     });
-    bt.channels.insert(channel_id, ch.clone());
+    ble.channels.insert(channel_id, ch.clone());
 
     // Round-trip probing runs alongside the writer.
-    bt.probes.insert(channel_id, super::probe::State::default());
+    ble.probes.insert(channel_id, super::probe::State::default());
     tokio::spawn(super::probe::run(ns.clone(), channel_id));
 
     // Writer: frames go back out as GATT notifications.
@@ -198,14 +198,14 @@ pub(crate) fn open_inbound_channel(
             #[cfg(windows)]
             let r = windows::notify(&f);
             if let Err(e) = r {
-                eprintln!("[bt] notify failed: {e}");
+                eprintln!("[ble] notify failed: {e}");
                 break;
             }
         }
     });
 
     let _ = ns.app.emit(
-        "bt-channel-open",
+        "ble-channel-open",
         json!({ "channel_id": channel_id, "label": label }),
     );
     Ok(channel_id)
@@ -219,17 +219,17 @@ pub(super) async fn close_inbound_local() {
         return;
     };
     let channel_id = {
-        let Ok(mut bt) = ns.bt.lock() else { return };
-        let Some(owner) = bt.inbound_owner.take() else {
-            bt.inbound_buf.clear();
+        let Ok(mut ble) = ns.ble.lock() else { return };
+        let Some(owner) = ble.inbound_owner.take() else {
+            ble.inbound_buf.clear();
             return;
         };
-        let id = bt
+        let id = ble
             .channels
             .iter()
             .find(|(_, c)| c.ext_id == owner)
             .map(|(id, _)| *id);
-        bt.inbound_buf.clear();
+        ble.inbound_buf.clear();
         id
     };
     let Some(channel_id) = channel_id else { return };
@@ -239,7 +239,7 @@ pub(super) async fn close_inbound_local() {
 /// Feed the central's raw write bytes into the inbound routing.
 pub(crate) fn feed_inbound(
     ns: &std::sync::Arc<crate::net::state::NetState>,
-    bt: &mut std::sync::MutexGuard<'_, super::BtState>,
+    ble: &mut std::sync::MutexGuard<'_, super::BleState>,
     bytes: &[u8],
 ) {
     use base64::Engine;
@@ -248,16 +248,16 @@ pub(crate) fn feed_inbound(
 
     use super::{take_frame, KIND_BYE, KIND_HELLO, KIND_RTT, KIND_TEXT};
 
-    let mut buf = std::mem::take(&mut bt.inbound_buf);
+    let mut buf = std::mem::take(&mut ble.inbound_buf);
     buf.extend_from_slice(bytes);
-    let mut owner = bt.inbound_owner.take();
+    let mut owner = ble.inbound_owner.take();
     let mut bye: Option<u64> = None;
     while let Some((kind, payload)) = take_frame(&mut buf) {
         if kind == KIND_BYE {
             // the central is closing, release our side
             bye = owner
                 .as_ref()
-                .and_then(|id| bt.channels.iter().find(|(_, c)| c.ext_id == *id))
+                .and_then(|id| ble.channels.iter().find(|(_, c)| c.ext_id == *id))
                 .map(|(cid, _)| *cid);
             owner = None;
             break;
@@ -266,7 +266,7 @@ pub(crate) fn feed_inbound(
             // handshake
             let id = String::from_utf8_lossy(&payload).to_string();
             owner = Some(id.clone());
-            match bt
+            match ble
                 .channels
                 .iter()
                 .find(|(_, c)| c.ext_id == id)
@@ -275,14 +275,14 @@ pub(crate) fn feed_inbound(
                 Some(cid) => {
                     let _ = ns
                         .app
-                        .emit("bt-channel-open", json!({ "channel_id": cid, "label": id }));
+                        .emit("ble-channel-open", json!({ "channel_id": cid, "label": id }));
                 }
-                None => match open_inbound_channel(ns, bt, &id) {
+                None => match open_inbound_channel(ns, ble, &id) {
                     Ok(_) => {}
                     Err(e) => {
-                        eprintln!("[bt] inbound channel: {e}");
-                        bt.inbound_buf = buf;
-                        bt.inbound_owner = owner;
+                        eprintln!("[ble] inbound channel: {e}");
+                        ble.inbound_buf = buf;
+                        ble.inbound_owner = owner;
                         return;
                     }
                 },
@@ -293,7 +293,7 @@ pub(crate) fn feed_inbound(
         if kind == KIND_RTT {
             let cid = owner
                 .as_ref()
-                .and_then(|id| bt.channels.iter().find(|(_, c)| c.ext_id == *id))
+                .and_then(|id| ble.channels.iter().find(|(_, c)| c.ext_id == *id))
                 .map(|(cid, _)| *cid);
             if let Some(cid) = cid {
                 let rns = ns.clone();
@@ -307,31 +307,31 @@ pub(crate) fn feed_inbound(
 
         // data frame
         let Some(id) = &owner else {
-            eprintln!("[bt] inbound data before handshake, dropped");
-            bt.inbound_buf = buf;
-            bt.inbound_owner = owner;
+            eprintln!("[ble] inbound data before handshake, dropped");
+            ble.inbound_buf = buf;
+            ble.inbound_owner = owner;
             return;
         };
-        let Some(channel_id) = bt
+        let Some(channel_id) = ble
             .channels
             .iter()
             .find(|(_, c)| c.ext_id == *id)
             .map(|(cid, _)| *cid)
         else {
-            eprintln!("[bt] inbound channel for {id:?} vanished, dropped");
-            bt.inbound_buf = buf;
-            bt.inbound_owner = owner;
+            eprintln!("[ble] inbound channel for {id:?} vanished, dropped");
+            ble.inbound_buf = buf;
+            ble.inbound_owner = owner;
             return;
         };
         let _ = ns.app.emit(
-            "bt-channel-data",
+            "ble-channel-data",
             json!({ "channel_id": channel_id, "data": base64::engine::general_purpose::STANDARD.encode(&payload), "text": kind == KIND_TEXT }),
         );
     }
     if !buf.is_empty() {
-        bt.inbound_buf = buf;
+        ble.inbound_buf = buf;
     }
-    bt.inbound_owner = owner;
+    ble.inbound_owner = owner;
 
     // BYE found, close the channel.
     if let Some(cid) = bye {

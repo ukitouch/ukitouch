@@ -20,7 +20,7 @@ import {
   stopBleScan,
   bleScanStore,
   BleDeviceSelect,
-  type BtDevice,
+  type BleDevice,
   type Platform,
   UsbDeviceSelect,
   usbStore,
@@ -51,7 +51,7 @@ export default function PingView() {
   const [query, setQuery] = useState("");
   const [selectedUuid, setSelectedUuid] = useState<string | null>(null);
   const [usbDevice, setUsbDevice] = useState<UsbDevice | null>(null);
-  const [bleDevice, setBleDevice] = useState<BtDevice | null>(null);
+  const [bleDevice, setBleDevice] = useState<BleDevice | null>(null);
   const bleScan = useSyncExternalStore(
     bleScanStore.subscribe,
     () => bleScanStore.get()

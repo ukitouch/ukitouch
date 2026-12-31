@@ -5,7 +5,7 @@ use tauri::AppHandle;
 
 use crate::net::usb::UsbState;
 
-use super::bt::BtState;
+use super::ble::BleState;
 use super::webrtc::WebrtcState;
 
 pub struct NetState {
@@ -14,7 +14,7 @@ pub struct NetState {
     /// USB (adb) channels.
     pub usb: Mutex<UsbState>,
     /// Bluetooth LE channels.
-    pub bt: Mutex<BtState>,
+    pub ble: Mutex<BleState>,
     /// Frontend event emitter.
     pub app: AppHandle,
 }
@@ -24,7 +24,7 @@ impl NetState {
         Self {
             webrtc: Mutex::new(WebrtcState::default()),
             usb: Mutex::new(UsbState::default()),
-            bt: Mutex::new(BtState::default()),
+            ble: Mutex::new(BleState::default()),
             app,
         }
     }
