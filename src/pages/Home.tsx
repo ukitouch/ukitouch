@@ -171,7 +171,7 @@ function BleAdvertiseSection() {
       <div className="rounded-md px-3 py-2 bg-box">
         <span className="text-sm text-2">
           {enabled
-            ? "Advertising, a central can connect"
+            ? "Advertising, other devices can connect"
             : "Not advertising"}
         </span>
       </div>
