@@ -30,14 +30,13 @@ pub(crate) struct BlePeripheral {
 static INBOUND_QUEUE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<Vec<u8>>> =
     std::sync::OnceLock::new();
 
-#[allow(unused_variables)]
 pub fn init() -> TauriPlugin<tauri::Wry> {
     Builder::new("ble-peripheral")
-        .setup(|app, api| {
+        .setup(|app, _api| {
             #[cfg(target_os = "android")]
             {
                 let handle =
-                    api.register_android_plugin("com.syome.ukitouch", "BlePeripheralPlugin")?;
+                    _api.register_android_plugin("com.syome.ukitouch", "BlePeripheralPlugin")?;
                 app.manage(BlePeripheral {
                     handle: Some(handle),
                 });
